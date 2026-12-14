@@ -1,5 +1,7 @@
 # Эксперимент Klar: фиксированный датасет поставщиков
 
+Пути к исходникам и команды в этом разделе приведены относительно каталога `backend/`.
+
 Воспроизводимая таблица `winRate` для ВКР. Источник данных — демо-матрица `shared/demo.ts`, сессия — `shared/experiment.ts` / `python/mcdm/fixture.py`.
 
 ## Датасет
@@ -88,4 +90,4 @@ cd python && python3 selftest.py
 ## Audit trail
 
 После `POST /api/analyze` ответ содержит `audit`: `{ id, ts, messages?, session, mcdmParams, ranking, methods, agreement, explanation, … }`.  
-Дополнительно: `POST /api/audit` (echo + in-memory) и `GET /api/audit` / `?id=`. Клиент может дублировать запись в `localStorage` и отдавать JSON-файл (UI — отдельный патч).
+После `POST /api/analyze` сервер сохраняет аудит и формирует PDF. История доступна по `GET /api/audit`, а файлы JSON и PDF по `GET /api/audit/:id/export?format=json` или `?format=pdf`. Клиент передаёт один и тот же ключ `X-Klar-Workspace` для расчёта, истории и скачивания.

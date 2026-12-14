@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.local
+*.log
+*.tsbuildinfo
+data/runs/
+runtime/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+results/

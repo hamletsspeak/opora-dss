@@ -1,40 +1,29 @@
 {
-  "name": "dss-opora",
+  "name": "opora-dss",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "setup": "npm --prefix frontend ci && npm --prefix backend ci && npm run setup:pdf",
+    "setup:pdf": "npm --prefix backend run setup:pdf",
     "dev": "concurrently -k -n api,web -c teal,cyan \"npm run dev:api\" \"npm run dev:web\"",
-    "dev:web": "vite",
-    "dev:api": "tsx watch server/index.ts",
-    "build": "tsc -b && vite build",
-    "start": "tsx server/index.ts",
-    "lint": "oxlint",
-    "preview": "vite preview",
-    "test": "tsx --test \"tests/**/*.test.ts\"",
-    "test:mcdm": "tsx shared/mcdm.selftest.ts",
-    "test:mcdm:py": "python3 python/selftest.py"
-  },
-  "dependencies": {
-    "@vercel/node": "^17.0.0",
-    "concurrently": "^10.0.5",
-    "cors": "^2.8.6",
-    "dotenv": "^18.0.5",
-    "express": "^5.2.1",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "tsx": "^4.23.15",
-    "zod": "^4.6.5"
+    "dev:web": "npm --prefix frontend run dev",
+    "dev:api": "npm --prefix backend run dev",
+    "build": "npm run build:api && npm run build:web && npm run check:contracts",
+    "build:web": "npm --prefix frontend run build",
+    "build:api": "npm --prefix backend run build",
+    "check:contracts": "tsc --noEmit -p integration",
+    "start": "concurrently -k -n api,web -c teal,cyan \"npm run start:api\" \"npm run start:web\"",
+    "start:api": "npm --prefix backend start",
+    "start:web": "npm --prefix frontend start",
+    "preview": "npm --prefix frontend run preview",
+    "lint": "npm --prefix frontend run lint && npm --prefix backend run lint",
+    "test": "npm run check:contracts && npm --prefix backend test",
+    "test:mcdm": "npm --prefix backend run test:mcdm",
+    "test:mcdm:py": "npm --prefix backend run test:mcdm:py"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
-    "@types/node": "^24.19.0",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.7",
-    "@vitejs/plugin-react": "^6.1.1",
-    "oxlint": "^1.81.0",
-    "typescript": "~6.0.2",
-    "vite": "^8.3.0"
+    "concurrently": "^10.0.5",
+    "typescript": "~6.0.2"
   }
 }

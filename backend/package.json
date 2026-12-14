@@ -1,0 +1,38 @@
+{
+  "name": "klar-backend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "setup:pdf": "node scripts/setup-pdf.mjs",
+    "dev": "tsx watch server/index.ts",
+    "build": "tsc -b",
+    "start": "tsx server/index.ts",
+    "test": "tsx --test \"tests/**/*.test.ts\"",
+    "test:mcdm": "tsx shared/mcdm.selftest.ts",
+    "test:mcdm:py": "python3 python/selftest.py",
+    "lint": "oxlint"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.9.0",
+    "cors": "^2.8.6",
+    "dejavu-fonts-ttf": "^2.37.3",
+    "dotenv": "^18.0.5",
+    "express": "^5.2.1",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.0",
+    "@vercel/node": "^17.0.0",
+    "oxlint": "^1.81.0",
+    "typescript": "~6.0.2"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "$zod"
+    }
+  }
+}

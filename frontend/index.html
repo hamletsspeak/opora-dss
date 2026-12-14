@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f8faff" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="description" content="Сравните варианты по своим критериям, проверьте, как меняется результат, и скачайте отчёт с графиками." />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ru_RU" />
+    <meta property="og:site_name" content="Klar" />
+    <meta property="og:url" content="%VITE_SITE_URL%/" />
+    <meta property="og:title" content="Klar — сравнение вариантов" />
+    <meta property="og:description" content="Сравните варианты по своим критериям, проверьте, как меняется результат, и скачайте отчёт с графиками." />
+    <meta property="og:image" content="%VITE_SITE_URL%/klar-preview.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Klar — сравнение вариантов по вашим критериям" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Klar — сравнение вариантов" />
+    <meta name="twitter:description" content="Сравните варианты по своим критериям, проверьте, как меняется результат, и скачайте отчёт с графиками." />
+    <meta name="twitter:image" content="%VITE_SITE_URL%/klar-preview.png" />
+    <meta name="twitter:image:alt" content="Klar — сравнение вариантов по вашим критериям" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/src/launch.css" />
+    <script>
+      try {
+        const page = document.documentElement;
+        if (localStorage.getItem("klar-theme") === "dark") {
+          page.dataset.theme = "dark";
+          document.querySelector('meta[name="theme-color"]').content = "#101522";
+        }
+        if (localStorage.getItem("klar-motion") === "paused") page.dataset.still = "true";
+      } catch {}
+    </script>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Klar — Сравнение вариантов</title>
+  </head>
+  <body>
+    <div id="launch" role="status" aria-label="Загрузка Klar">
+      <div class="launch-content" aria-hidden="true">
+        <div class="launch-symbol">
+          <div class="orbit"></div>
+          <div class="orbit"></div>
+          <svg class="launch-mark" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="kl-face" x1=".22" y1="0" x2=".73" y2="1">
+                <stop stop-color="#b6faff"/><stop offset=".28" stop-color="#57baff"/>
+                <stop offset=".67" stop-color="#3173ff"/><stop offset="1" stop-color="#6044fa"/>
+              </linearGradient>
+              <linearGradient id="kl-rim">
+                <stop stop-color="#6acfff"/><stop offset=".2" stop-color="#2a74ff"/>
+                <stop offset=".47" stop-color="#1d3dda"/><stop offset=".51" stop-color="#568aff"/>
+                <stop offset=".85" stop-color="#3942d4"/><stop offset="1" stop-color="#979fff"/>
+              </linearGradient>
+              <linearGradient id="kl-ice" x1=".15" y1=".1" x2=".6" y2="1">
+                <stop stop-color="#e9ffff"/><stop offset=".4" stop-color="#58b6ff"/>
+                <stop offset=".74" stop-color="#74a7ff"/><stop offset="1" stop-color="#e4edff"/>
+              </linearGradient>
+              <linearGradient id="kl-base" x2="1" y2=".35">
+                <stop stop-color="#95baff"/><stop offset=".48" stop-color="#4256e8"/>
+                <stop offset=".86" stop-color="#6a6fff"/><stop offset="1" stop-color="#a996ff"/>
+              </linearGradient>
+              <linearGradient id="kl-edge">
+                <stop stop-color="#d9feff"/><stop offset=".32" stop-color="#6996ff"/>
+                <stop offset=".48" stop-color="#adcfff"/><stop offset=".85" stop-color="#728aff"/>
+                <stop offset="1" stop-color="#ede3ff"/>
+              </linearGradient>
+              <path id="kl-top" d="M89 17Q100 11 111 17L179 51Q192 58 179 65L111 99Q100 105 89 99L21 65Q8 58 21 51Z"/>
+              <path id="kl-side" d="M14.5 58H185.5V71Q185.5 75 179 78L111 112Q100 118 89 112L21 78Q14.5 75 14.5 71Z"/>
+            </defs>
+            <g transform="translate(0 69)">
+              <g class="plate">
+                <use href="#kl-side" fill="url(#kl-rim)"/>
+                <use href="#kl-top" fill="url(#kl-base)" stroke="#beccff" stroke-width="1.4"/>
+              </g>
+            </g>
+            <g transform="translate(0 35)">
+              <g class="plate">
+                <use href="#kl-side" fill="url(#kl-edge)"/>
+                <use href="#kl-top" fill="url(#kl-ice)" stroke="#f5ffff" stroke-width="2"/>
+              </g>
+            </g>
+            <g class="plate">
+              <use href="#kl-side" fill="url(#kl-rim)"/>
+              <use href="#kl-top" fill="url(#kl-face)" stroke="#bce9ff" stroke-width="1.6"/>
+              <path class="launch-spark" d="M100 29C104 46 112 52 139 58C112 64 104 70 100 87C96 70 88 64 61 58C88 52 96 46 100 29" fill="white"/>
+            </g>
+          </svg>
+        </div>
+        <div class="launch-name">Klar</div>
+        <div class="launch-line"></div>
+      </div>
+      <a class="launch-retry" href="" hidden>Загрузка затянулась. Обновить страницу</a>
+      <noscript>Для работы Klar включите JavaScript.</noscript>
+    </div>
+    <script>
+      window.setTimeout(() => {
+        const retry = document.querySelector(".launch-retry");
+        if (retry) retry.hidden = false;
+      }, 10000);
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,18 +1,27 @@
 # Klar — интеллектуальная СППР (MVP)
 
-Рабочая область **Лаборатория** доступна на `/lab`: постановки `DecisionProblem`, четыре режима M/W, чувствительность, пакетные эксперименты, e-commerce backtest и сравнение LLM. Запуск: `npm ci`, скопировать `.env.example` в `.env`, `npm run build`, `npm start`, затем открыть `http://localhost:8787/lab`. Docker: `docker compose up --build -d app` после подготовки `.env`.
+[Диалог](http://127.0.0.1:5173/) и [Лаборатория](http://127.0.0.1:5173/lab) работают через отдельный HTTP API. Сервер выполняет расчёты, хранит историю и автоматически формирует PDF с графиками после сравнения. В Лаборатории доступны четыре режима M/W, анализ чувствительности, пакетные эксперименты, e-commerce backtest и сравнение LLM.
 
-Актуальные инструкции: [Лаборатория](docs/laboratory.md), [развёртывание и Docker](docs/deployment.md), [e-commerce](docs/ecommerce.md), [LLM benchmark](docs/llm-benchmark.md). Ниже сохранено описание исходного MVP; полный API v1 и `/lab` запускаются через Express, прежний Vercel-деплой предоставляет legacy API.
+Репозиторий содержит два самостоятельных проекта. У каждого есть собственные `package.json`, lock-файл, конфигурация TypeScript и Dockerfile.
+
+| Проект | Назначение | Запуск из корня |
+| --- | --- | --- |
+| [backend](backend/README.md) | Express, вычисления, хранилище, LLM и PDF | `docker compose -f backend/compose.yaml up -d --build --wait` |
+| [frontend](frontend/README.md) | Интерфейс React и HTTP-клиент | `npm --prefix frontend ci`, затем `npm --prefix frontend run dev` |
+
+Чтобы запустить оба сервиса в Docker, выполните `docker compose up -d --build --wait`. Для этого достаточно Docker с Linux-контейнерами и Compose 2.24+. Ключи провайдеров задаются только в `backend/.env`.
+
+См. [запуск и Docker](docs/deployment.md), [Лаборатория](docs/laboratory.md), [e-commerce](docs/ecommerce.md) и [LLM benchmark](docs/llm-benchmark.md).
 
 Документ для научного руководителя. Описание архитектуры и соответствия теме ВКР; инструкция по запуску — в конце.
 
-**Продукт:** Klar — мобильный веб-MVP системы поддержки принятия решений.  
+**Продукт:** Klar — мобильный веб-MVP системы поддержки принятия решений.
 **Тема ВКР (дословно):** «Разработка интеллектуальной системы поддержки принятия решений на основе LLM-агента и робастного многокритериального анализа».
 
 | | |
 |---|---|
 | Репозиторий | https://github.com/hamletsspeak/opora-dss |
-| Демо (Vercel) | https://opora-dss.vercel.app |
+| Сайт на Vercel | [Диалог](https://opora-dss.vercel.app/) · [Лаборатория](https://opora-dss.vercel.app/lab) · [Состояние API](https://opora-dss.vercel.app/api/health) |
 
 ## 1. Постановка задачи
 
@@ -29,11 +38,10 @@ Klar разделяет роли:
 
 ## 2. Архитектура потока данных
 
-1. **UI (React/Vite)** — welcome / чат / результаты; same-origin `POST /api/chat|demo|analyze`.  
-2. **LLM-агент** (`server/agent.ts`, `api/chat.ts`) — обновляет `SessionState` (контекст, критерии, альтернативы, пробелы).  
-3. **Сессия** — JSON-контракт (`shared/types.ts`); демо-альтернативы — `POST /api/demo`.  
-4. **Робастный MCDM** (`shared/mcdm.ts` ← `api/analyze.ts`) — `runRobustMcdm(session)` → ranking, `winRate`, чувствительность.  
-5. **LLM-объяснение** — только по уже полученным метрикам (ранг не пересчитывает).
+1. **Клиент React** показывает диалог и результаты. Модуль `frontend/src/api.ts` отправляет запросы в Express. По умолчанию клиент обращается к `/api` через прокси. Отдельный адрес задаётся в `VITE_API_URL`.
+2. **Сервер** обрабатывает сообщения, собирает `SessionState`, загружает примеры, разбирает альтернативы и проверяет готовность задачи.
+3. **Вычислительное ядро** на сервере ранжирует варианты. LLM поясняет готовые метрики. Без модели используется текст по результатам расчёта.
+4. **Архив и PDF** сохраняют исходные данные и результат. В отчёте приводятся лидер, частота первого места, средние веса, параметры и вывод. При скачивании сохранённого PDF новый расчёт не выполняется.
 
 ```mermaid
 sequenceDiagram
@@ -43,8 +51,9 @@ sequenceDiagram
   participant S as SessionState
   participant D as API /api/demo
   participant Z as API /api/analyze
-  participant M as runRobustMcdm (TS)
-  participant E as LLM explain
+  participant M as Ядро MCDM (TS)
+  participant E as Объяснение
+  participant P as Архив и генератор PDF
 
   U->>C: сообщение + prior messages + session
   C->>A: runAgentTurn
@@ -57,23 +66,30 @@ sequenceDiagram
     D-->>U: session, canAnalyze
   end
 
-  U->>Z: session
-  Z->>M: runRobustMcdm (Monte-Carlo + TOPSIS-like)
+  U->>Z: session + messages
+  Z->>M: runRobustMcdmDetailed
   M-->>Z: ranking, winRate, sensitivity
   Z->>E: объяснить метрики (без пересчёта)
-  E-->>U: analysis + explanation
+  E-->>Z: пояснение
+  Z->>P: сохранить результат и сформировать PDF
+  P-->>Z: статус PDF
+  Z-->>U: analysis + explanation + audit + report
+  U->>Z: GET /api/audit/{id}/export?format=pdf
+  Z->>P: прочитать PDF
+  P-->>Z: документ
+  Z-->>U: application/pdf
 ```
 
-Локально те же маршруты обслуживает Express (`server/index.ts`); на Vercel — serverless `api/*.ts`.
+Лаборатория использует `/api/v1`. Для эксперимента PDF доступен по `GET /api/v1/experiments/:id/export?format=pdf`. Каждый успешный режим начинается с новой страницы.
 
 ## 3. Робастность в MVP
 
-Реализация в `shared/mcdm.ts` (SMAA-lite / Monte-Carlo + TOPSIS-подобное расстояние до идеала):
+Реализация в `backend/shared/mcdm.ts` (SMAA-lite / Monte-Carlo + TOPSIS-подобное расстояние до идеала):
 
-1. **Выборки** — на каждой итерации семплируются веса (`weightUncertain` → priors по `importance`; точный вес фиксирован) и оценки (интервалы → семпл).  
-2. **Ранг на выборке** — нормализация min/max, TOPSIS-like score → порядок альтернатив.  
-3. **Агрегация** — `winRate` (доля выборок с 1-м местом), ожидаемый score / средний ранг; параллельно Weighted Sum и VIKOR на тех же выборках + `agreement`.  
-4. **Чувствительность** — краткая оценка устойчивости лидера (primary = TOPSIS) к вариации весов.  
+1. **Выборки** — на каждой итерации семплируются веса (`weightUncertain` → priors по `importance`; точный вес фиксирован) и оценки (интервалы → семпл).
+2. **Ранг на выборке** — нормализация min/max, TOPSIS-like score → порядок альтернатив.
+3. **Агрегация** — `winRate` (доля выборок с 1-м местом), ожидаемый score / средний ранг; параллельно Weighted Sum и VIKOR на тех же выборках + `agreement`.
+4. **Чувствительность** — краткая оценка устойчивости лидера (primary = TOPSIS) к вариации весов.
 5. **Эксперимент** — фиксированный датасет и таблица `winRate`: `docs/experiment.md`.
 
 LLM **не** семплирует и **не** задаёт итоговый порядок. Seed фиксируется для воспроизводимости.
@@ -82,22 +98,22 @@ LLM **не** семплирует и **не** задаёт итоговый по
 
 | Файл | Назначение |
 |------|------------|
-| `shared/mcdm.ts` | `runRobustMcdm` (TOPSIS + WSM + VIKOR); самотест `mcdm.selftest.ts` |
-| `shared/audit.ts` | Audit payload + in-memory store; `api/audit.ts` |
-| `shared/experiment.ts` | Фиксированный датасет эксперимента; `docs/experiment.md` |
-| `python/mcdm/` | Порт ядра + `python/server.py` (`POST /analyze`) |
-| `server/agent.ts` | Промпт, нормализация критериев, `runAgentTurn`, `explainResult` |
-| `api/chat.ts` | Serverless-диалог; ключ только `process.env.OPENAI_API_KEY` |
-| `api/analyze.ts` | MCDM + audit + опциональное LLM-пояснение |
-| `shared/types.ts` | Контракт сессии / результата / agreement |
-| `src/App.tsx` | UI Klar; в chat — **prior** history + текущее `message` |
+| `backend/shared/mcdm.ts` | `runRobustMcdm` (TOPSIS + WSM + VIKOR); самотест `mcdm.selftest.ts` |
+| `backend/server/reports/archive.ts` | Архив результатов сравнений |
+| `backend/shared/experiment.ts` | Фиксированный датасет эксперимента; `docs/experiment.md` |
+| `backend/python/mcdm/` | Порт ядра + `backend/python/server.py` (`POST /analyze`) |
+| `backend/server/agent.ts`, `backend/server/llm/explain.ts` | Диалог и объяснение результатов |
+| `backend/server/routes/legacy.ts`, `backend/server/routes/v1.ts` | API диалога и экспериментов |
+| `backend/server/reports/` | Построение графиков, генерация и выдача PDF |
+| `backend/shared/types.ts` | Контракт сессии / результата / agreement |
+| `frontend/src/App.tsx` | UI Klar; в chat — **prior** history + текущее `message` |
 
 ## 5. Ограничения MVP
 
-- Нет аккаунтов и долговременного хранения сессий.  
-- Качество извлечения зависит от LLM (есть эвристический fallback).  
-- Демо-альтернативы — учебный сценарий, не каталог поставщиков.  
-- Нет полноценного PWA service worker.  
+- Нет аккаунтов. История чата привязана к ключу в браузере, эксперименты Лаборатории общие.
+- Качество извлечения зависит от LLM (есть эвристический fallback).
+- Демо-альтернативы — учебный сценарий, не каталог поставщиков.
+- Нет полноценного PWA service worker.
 - Источник истины по рангу — метрики MCDM; текст LLM лишь поясняет их.
 
 ## 6. Соответствие теме ВКР
@@ -106,30 +122,17 @@ LLM **не** семплирует и **не** задаёт итоговый по
 
 ---
 
-## Приложение. Запуск и деплой
+## Локальная разработка
 
-### Локально
+Отдельный проект можно копировать и собирать без соседних каталогов. В режиме разработки без Docker понадобятся Node.js 24, npm и Python 3 с venv и pip для PDF. Выполните в корне
 
-```bash
-git clone https://github.com/hamletsspeak/opora-dss.git
-cd opora-dss
-cp .env.example .env   # OPENAI_API_KEY=
-npm install && npm run dev
+```sh
+npm ci
+npm run setup
+npm run build
+npm start
 ```
 
-- UI: http://localhost:5173 · API: http://localhost:8787 (`GET /api/health`)  
-- Прод локально: `npm run build && npm start`  
-- Самопроверка MCDM: `npm run test:mcdm`
+Команда `npm run setup` устанавливает зависимости каждого проекта и создаёт `backend/.venv`. Команда `npm start` запускает локальные API и просмотр собранного клиента. Для наблюдения за изменениями есть `npm run dev`. Если уже запущен сервер в Docker, для работы с клиентом выполните только команды для frontend из таблицы.
 
-| Переменная | Обязательно | Описание |
-|---|---|---|
-| `OPENAI_API_KEY` | да | Только сервер / Vercel env (**не** `VITE_*`) |
-| `OPENAI_MODEL` | нет | По умолчанию `gpt-4o-mini` |
-| `PORT` | нет | Express, по умолчанию `8787` |
-
-### Vercel
-
-Import репозитория → Framework Vite → Environment Variables: `OPENAI_API_KEY`, опц. `OPENAI_MODEL` → Deploy.  
-Статика `dist` + serverless `api/*` на одном домене.
-
-Дублирующая архитектурная копия: [`docs/architecture.md`](./docs/architecture.md) (канон для научрука — этот README).
+Проверки `npm run lint`, `npm test` и `npm run test:mcdm` выполняются из корня. Команда `npm run check:contracts` сравнивает клиентские типы с типами ответов API на этапе разработки. Отдельная сборка каждого проекта не зависит от этой проверки.

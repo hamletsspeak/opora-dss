@@ -1,0 +1,191 @@
+/* This screen can paint before React and the API are ready. */
+#launch {
+  --paper: #f8faff;
+  --text: #13203d;
+  --arc: #537eef27;
+  --shine: #8baaff4f;
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--text);
+  background:
+    radial-gradient(ellipse at 8% 25%, #65c9ff23, transparent 50%),
+    radial-gradient(ellipse at 90% 85%, #9c7bff21, transparent 53%),
+    var(--paper);
+}
+[data-theme="dark"] #launch {
+  --paper: #101522;
+  --text: #f2f6ff;
+  --arc: #92adff36;
+  --shine: #4266ff44;
+}
+.launch-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  isolation: isolate;
+}
+.launch-symbol {
+  position: relative;
+  width: clamp(5rem, 14vmin, 9rem);
+  aspect-ratio: 1;
+}
+.launch-symbol::before {
+  content: "";
+  position: absolute;
+  inset: -130%;
+  background: radial-gradient(closest-side, var(--shine), transparent);
+}
+.launch-mark {
+  position: relative;
+  width: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 12px 14px #2a4ee030);
+}
+.orbit {
+  position: absolute;
+  inset: -56%;
+  border: 1px solid var(--arc);
+  border-radius: 50%;
+  transform: rotate(210deg) scaleY(0.54);
+}
+.orbit:nth-child(2) {
+  inset: -90%;
+  opacity: 0.76;
+  transform: rotate(-24deg) scaleY(0.57);
+}
+.orbit::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 0.42rem;
+  height: 0.42rem;
+  background: #649dff;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 5px #64b5ff24,
+    0 0 18px #64b5ff91;
+  transform: translate(-50%, -50%) scaleY(1.8);
+}
+.orbit:nth-child(2)::after {
+  left: 100%;
+  background: #967aff;
+}
+.launch-name {
+  font:
+    720 clamp(2.5rem, 6.4vmin, 4.25rem)/1 "Inter Variable",
+    "Segoe UI",
+    sans-serif;
+  letter-spacing: -0.065em;
+  margin-top: 2rem;
+}
+.launch-line {
+  margin-top: 1.65rem;
+  height: 3px;
+  width: 7.75rem;
+  border-radius: 6px;
+  background: var(--arc);
+  overflow: hidden;
+}
+.launch-line::after {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #60d4ff, #4264ff, #987aff);
+}
+.launch-retry {
+  position: absolute;
+  bottom: 5%;
+  font:
+    14px system-ui,
+    sans-serif;
+  color: inherit;
+}
+#launch.leaving {
+  animation: launch-exit 280ms ease-in both;
+  pointer-events: none;
+}
+@keyframes launch-exit {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-still]) #launch {
+    .plate {
+      animation: plate-in 520ms cubic-bezier(0.21, 0.95, 0.31, 1.25) backwards;
+    }
+    g:nth-of-type(2) .plate {
+      animation-delay: 85ms;
+    }
+    .launch-mark > .plate {
+      animation-delay: 170ms;
+    }
+    .launch-spark {
+      transform-origin: 100px 58px;
+      animation: light-on 360ms 330ms ease-out backwards;
+    }
+    .launch-name {
+      animation: word-in 390ms 155ms ease-out backwards;
+    }
+    .orbit {
+      animation: orbit-in 840ms cubic-bezier(0.15, 0.65, 0.3, 1) backwards;
+    }
+    .launch-line::after {
+      animation: load-sweep 1.08s ease-in-out infinite;
+    }
+  }
+  #launch:not(.leaving)
+    + #root
+    .welcome-body
+    :is(h1, p, .composer, h2, .template-card) {
+    animation-play-state: paused;
+  }
+}
+@keyframes plate-in {
+  from {
+    opacity: 0;
+    transform: translateY(-55px) scale(0.85);
+    transform-origin: center;
+  }
+  to {
+    transform: none;
+    transform-origin: center;
+  }
+}
+@keyframes light-on {
+  from {
+    opacity: 0;
+    transform: scale(0.25) rotate(-40deg);
+  }
+}
+@keyframes word-in {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+@keyframes orbit-in {
+  from {
+    opacity: 0;
+    rotate: -28deg;
+    scale: 0.7;
+  }
+}
+@keyframes load-sweep {
+  0% {
+    transform: translateX(-102%);
+  }
+  55% {
+    transform: translateX(-8%);
+  }
+  100% {
+    transform: translateX(102%);
+  }
+}
