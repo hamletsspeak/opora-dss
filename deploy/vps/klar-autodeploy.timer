@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for Klar updates every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=klar-autodeploy.service
+
+[Install]
+WantedBy=timers.target

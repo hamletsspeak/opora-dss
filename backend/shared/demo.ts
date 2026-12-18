@@ -1,4 +1,5 @@
 import type { Alternative, Criterion, SessionState } from './types.js';
+import { isAnalysisReady } from './mcdm.js';
 
 export const DEMO_CRITERIA: Criterion[] = [
   {
@@ -108,6 +109,24 @@ export function applyDemoSuppliers(session: SessionState): SessionState {
     usedDemoData: true,
     missing: [],
     readyForAnalysis: true,
+  };
+}
+
+export function prepareSupplierDemo(session: SessionState) {
+  const demo = applyDemoSuppliers(session);
+  if (isAnalysisReady(demo)) {
+    return {
+      session: demo,
+      canAnalyze: true,
+      reply: 'Демо-варианты загружены. Откройте «Ваша задача», нажмите «Данные верны», затем «Сравнить варианты».',
+    };
+  }
+
+  const canAnalyze = isAnalysisReady(session);
+  return {
+    session: { ...session, readyForAnalysis: canAnalyze },
+    canAnalyze,
+    reply: 'У примера с поставщиками нет оценок по вашим критериям. Чтобы продолжить эту задачу, нажмите «Свои варианты» и добавьте оценки по каждому критерию. Пример с поставщиками можно открыть из новой задачи.',
   };
 }
 

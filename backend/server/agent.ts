@@ -6,7 +6,7 @@ import type {
   SessionState,
 } from '../shared/types.js';
 import { emptySession } from '../shared/types.js';
-import { applyDemoSuppliers } from '../shared/demo.js';
+import { prepareSupplierDemo } from '../shared/demo.js';
 import { isAnalysisReady } from '../shared/mcdm.js';
 import { parseJsonReply } from './llm/draft.js';
 import { providerNotice } from './llm/formalize.js';
@@ -161,12 +161,9 @@ function fallbackParse(
   }
 
   if (/демо|пример|подставь|готовые/.test(t)) {
-    next = applyDemoSuppliers(next);
     return {
-      reply: 'Подставила демо-поставщиков. Можно запускать робастный анализ.',
-      session: { ...next, readyForAnalysis: true },
+      ...prepareSupplierDemo(next),
       offerDemo: false,
-      canAnalyze: isAnalysisReady(next),
     };
   }
 
@@ -249,12 +246,9 @@ export async function runAgentTurn(opts: {
 }): Promise<AgentTurn> {
   // Fast path: explicit demo request
   if (/демо|использовать демо|готовые поставщик|подставь/i.test(opts.userText)) {
-    const session = applyDemoSuppliers(opts.session);
     return {
-      reply: 'Загружены демо-поставщики с интервальными оценками. Можно запускать анализ.',
-      session,
+      ...prepareSupplierDemo(opts.session),
       offerDemo: false,
-      canAnalyze: isAnalysisReady(session),
       llm: rulesInfo('Команда «демо» обработана без LLM.'),
     };
   }

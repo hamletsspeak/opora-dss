@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import express, { type Request, type Router } from 'express';
 import { z } from 'zod';
 import { buildAuditRecord } from '../../shared/audit.js';
-import { applyDemoSuppliers } from '../../shared/demo.js';
+import { prepareSupplierDemo } from '../../shared/demo.js';
 import { DEFAULT_MCDM_SAMPLES, DEFAULT_MCDM_SEED, isAnalysisReady, runRobustMcdmDetailed } from '../../shared/mcdm.js';
 import { emptySession, type SessionState } from '../../shared/types.js';
 import { runAgentTurn } from '../agent.js';
@@ -52,8 +52,8 @@ export function legacyRouter(deps: AppDeps, reports: Reports): Router {
   );
 
   const demo = (req: Request, res: express.Response) => {
-    const session = applyDemoSuppliers(sessionSchema.optional().parse(req.body?.session) ?? emptySession());
-    res.json({ session, canAnalyze: isAnalysisReady(session), reply: 'Загружены демо-поставщики. Можно запускать анализ.' });
+    const session = sessionSchema.optional().parse(req.body?.session) ?? emptySession();
+    res.json(prepareSupplierDemo(session));
   };
   r.post('/demo', json, demo);
   r.get('/demo', demo);

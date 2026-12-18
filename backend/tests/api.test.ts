@@ -58,6 +58,35 @@ async function call(base: string, method: string, path: string, body?: unknown, 
   return { status: res.status, json, text, headers: res.headers };
 }
 
+test('демо не подменяет задачу, если оценки поставщиков не подходят к её критериям', async (t) => {
+  const srv = await start();
+  t.after(() => srv.server.close());
+  const session = {
+    ...emptySession(),
+    context: 'Сравнение предложений о работе',
+    criteria: [
+      { id: 'salary', name: 'Зарплата', direction: 'max', importance: 'high' },
+      { id: 'commute', name: 'Время на дорогу', direction: 'min', importance: 'medium' },
+    ],
+  };
+
+  for (const [path, body] of [
+    ['/api/demo', { session }],
+    ['/api/chat', { session, message: 'Подставить демо-варианты' }],
+  ] as const) {
+    const result = await call(srv.base, 'POST', path, body);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.json.session, session);
+    assert.equal(result.json.canAnalyze, false);
+    assert.match(result.json.reply, /«Свои варианты»/);
+  }
+
+  const standalone = await call(srv.base, 'POST', '/api/demo', { session: emptySession() });
+  assert.equal(standalone.status, 200);
+  assert.equal(standalone.json.canAnalyze, true);
+  assert.match(standalone.json.reply, /«Данные верны».*«Сравнить варианты»/);
+});
+
 test('облачное хранилище сохраняет историю и PDF между экземплярами и разделяет рабочие области', async (t) => {
   const blobs = new Map<string, Buffer>();
   const files: PrivateFiles = {
