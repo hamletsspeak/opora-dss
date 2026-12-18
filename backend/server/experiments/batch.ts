@@ -13,6 +13,20 @@ export interface BatchInput {
 
 export const MAX_BATCH_ITEMS = 100;
 
+/** JSON files may contain several problems. Reserve before running the first one. */
+export function batchSize(inputs: BatchInput[]): number {
+  let count = 0;
+  for (const item of inputs) {
+    try {
+      count += item.format === 'json' ? Math.max(1, problemsFromJson(item.content).length) : 1;
+    } catch {
+      count++; // runBatch will include a per-file diagnostic and release this unit.
+    }
+    if (count > 10) throw new ImportError(['В одном запросе можно рассчитать до 10 задач.']);
+  }
+  return count;
+}
+
 export function describeError(e: unknown): string {
   if (e instanceof ProblemValidationError)
     return e.issues
@@ -29,7 +43,7 @@ export async function runBatch(
   inputs: BatchInput[],
   cfg: Partial<ExperimentConfig> & { label?: string | null },
   ctx: RunContext,
-  store: RunStore,
+  store?: RunStore,
 ): Promise<{ batch: BatchRecord; records: ExperimentRecord[] }> {
   if (inputs.length > MAX_BATCH_ITEMS) throw new ImportError([`в пакете больше ${MAX_BATCH_ITEMS} файлов`]);
   const batch_id = (ctx.newId ?? ((p) => newId(p)))('bat');
@@ -58,7 +72,7 @@ export async function runBatch(
       const name = problems.length > 1 ? `${inp.name}#${k + 1}` : inp.name;
       try {
         const rec = runExperiment({ ...base, problem: p, label: cfg.label ? `${cfg.label}: ${name}` : name, source: src }, ctx);
-        await store.save(rec);
+        await store?.save(rec);
         records.push(rec);
         items.push({ name, index, status: 'ok', experiment_id: rec.experiment_id, error: null });
       } catch (e) {
@@ -78,6 +92,6 @@ export async function runBatch(
     },
     items,
   };
-  await store.saveBatch(batch);
+  await store?.saveBatch(batch);
   return { batch, records };
 }

@@ -1,6 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
 import type { AppDeps } from '../deps.js';
+import { sessionFor } from '../accounts/session.js';
 import { parseBody } from './schemas.js';
 import { AssumptionsSchema, availability } from '../../shared/ecommerce/actions.js';
 import { BacktestConfig, cutoffIndex, prepareSku, runBacktest } from '../../shared/ecommerce/backtest.js';
@@ -56,8 +57,9 @@ export function ecommerceRouter(deps: AppDeps) {
     if (!validation.ok) throw new ProblemValidationError(validation.issues);
     res.json({ problem: built.problem, assumptions: built.assumptions, excluded_actions: built.excluded_actions, excluded_criteria: built.excluded_criteria, features, warnings: dataset.warnings });
   });
-  r.post('/backtest', (req, res) => {
+  r.post('/backtest', async (req, res) => {
     const body = parseBody(DatasetBody.extend({ backtest: BacktestConfig, config: ProblemConfig.default({}) }), req.body);
+    await sessionFor(req).account?.usage.labJob();
     const dataset = parseEcomCsv(body.content, body.mapping, { period: body.period });
     res.json(runBacktest(dataset, body.backtest, body.config));
   });

@@ -1,9 +1,10 @@
 import { number, percent, pretty } from "./format";
 import { useEffect, useState } from "react";
-import { downloadResult } from "../api";
-import { download, readUpload, request } from "./api";
+import { comparisons, useAccount } from "../account";
+import { QuotaNotice } from "../components/Account";
+import { download, prepareBatch, readUpload, useLabApi } from "./api";
 import { Field, JsonView, Panel, Table } from "./components";
-import type { DecisionProblem, LabExperiment, Provider, SensitivityReport } from "./types";
+import type { DecisionProblem, LabExperiment, SensitivityReport } from "./types";
 import Ecommerce from "./Ecommerce";
 import Benchmark from "./Benchmark";
 import { WorkspaceLayout } from "../components/ProductShell";
@@ -68,6 +69,9 @@ function currentTab() {
 }
 
 export default function Lab() {
+  const { request, downloadResult } = useLabApi();
+  const { profile: { quota }, providers, checkingProviders, providerError, reloadProviders } = useAccount();
+  const exhausted = quota.remaining === 0;
   const [tab, setTab] = useState(currentTab);
   const [editor, setEditor] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -75,8 +79,9 @@ export default function Lab() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [provider, setProvider] = useState("mock");
+  const [selectedProvider, setProvider] = useState("");
+  const provider = providers.some((p) => p.id === selectedProvider) ? selectedProvider : providers[0]?.id ?? "";
+  const canFormalize = !checkingProviders && !!provider && !exhausted;
   const [text, setText] = useState(
     "Выбираю поставщика.\nАльфа: цена 480–500 руб.; срок 5 дней.\nБета: цена 520 руб.; срок 3 дня.\nВеса: цена 60%; срок 40%.",
   );
@@ -98,7 +103,9 @@ export default function Lab() {
   const [history, setHistory] = useState<
     { experiment_id: string; title: string; created_at: string; seed: number }[]
   >([]);
-  const [batchFiles, setBatchFiles] = useState<File[]>([]);
+  const [prepared, setPrepared] = useState<Awaited<ReturnType<typeof prepareBatch>> | null>(null);
+  const overQuota = !!prepared && quota.kind !== "unlimited" && prepared.count > quota.remaining;
+  const [batchError, setBatchError] = useState("");
   const [batch, setBatch] = useState<unknown>(null);
   useEffect(() => {
     const change = () => {
@@ -125,7 +132,7 @@ export default function Lab() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [request]);
 
   async function perform(work: () => Promise<void>) {
     if (busy) return;
@@ -135,7 +142,9 @@ export default function Lab() {
     try {
       await work();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof SyntaxError
+        ? "Проверьте синтаксис JSON. Внесённые изменения сохранены в редакторе."
+        : e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -213,6 +222,7 @@ export default function Lab() {
         <div key={tab} className="lab-intro">
           <h1>{title}</h1>
           <p>{description}</p>
+          <QuotaNotice />
         </div>
         <div role="status" aria-live="polite">
           {busy && <p className="lab-status">Выполняется запрос…</p>}
@@ -227,50 +237,38 @@ export default function Lab() {
           {tab === "problem" && (
             <>
               <Panel title="Исходные данные">
-                <Field label="Описание выбора">
+                <Field label="Описание выбора для языковой модели">
                   <textarea
                     rows={5}
                     value={text}
                     onChange={(e) => setText(e.target.value)}
+                    disabled={!canFormalize}
                   />
                 </Field>
                 <div className="lab-row">
-                  <Field label="Провайдер">
+                  <Field label="Модель">
                     <select
                       value={provider}
                       onChange={(e) => setProvider(e.target.value)}
+                      disabled={!canFormalize}
                     >
-                      {[
-                        ...new Set(["mock", ...providers.map((p) => p.id)]),
-                      ].map((id) => (
-                        <option key={id}>{id}</option>
+                      {!provider && (
+                        <option value="">{checkingProviders ? "Проверяем…" : "Нет доступных моделей"}</option>
+                      )}
+                      {providers.map((p) => (
+                        <option value={p.id} key={p.id}>{p.model} · {p.id}</option>
                       ))}
                     </select>
                   </Field>
-                  <button
-                    onClick={() =>
-                      void perform(async () => {
-                        const r = await request<{ providers: Provider[] }>(
-                          "/llm/providers",
-                        );
-                        setProviders(r.providers);
-                        setNotice(
-                          r.providers
-                            .map(
-                              (p) =>
-                                `${p.id}: ${p.model}${p.configured ? "" : " (не настроен)"}`,
-                            )
-                            .join("; "),
-                        );
-                      })
-                    }
-                  >
-                    Обновить провайдеры
+                  <button disabled={checkingProviders} onClick={reloadProviders}>
+                    Обновить список
                   </button>
                   <button
                     className="lab-primary"
+                    disabled={!canFormalize || !text.trim()}
                     onClick={() =>
                       void perform(async () => {
+                        if (!canFormalize) return;
                         const r = await request<{
                           problem: DecisionProblem;
                           provider_notice: string;
@@ -289,8 +287,9 @@ export default function Lab() {
                   </button>
                 </div>
                 <p>
-                  LLM извлекает данные. Неизвестные значения нужно заполнить
-                  вручную перед расчётом.
+                  {canFormalize
+                    ? "Модель извлечёт данные из описания. Заполните пропуски в редакторе перед расчётом."
+                    : `${providerError ? "Список моделей не загрузился. " : ""}Без модели можно загрузить файл, открыть пример или заполнить редактор вручную.`}
                 </p>
                 <Field label="Импорт задачи в формате JSON или CSV">
                   <input
@@ -535,9 +534,10 @@ export default function Lab() {
                 Индивидуальные распределения ячеек имеют приоритет.
                 Фиксированные M и W не возмущаются.
               </p>
+              {quota.kind !== "unlimited" && <p>Один успешный расчёт расходует одно сравнение.</p>}
               <button
                 className="lab-primary"
-                disabled={!confirmed}
+                disabled={!confirmed || exhausted}
                 onClick={() =>
                   void perform(async () => {
                     const r = await request<LabExperiment>("/runs", {
@@ -758,8 +758,11 @@ export default function Lab() {
           {tab === "experiments" && (
             <>
               <Panel title="Пакет и сравнение четырёх режимов">
+                {quota.kind !== "unlimited" && (
+                  <p>Расчёт одной задачи во всех режимах или повтор эксперимента расходует одно сравнение.</p>
+                )}
                 <button
-                  disabled={!confirmed}
+                  disabled={!confirmed || exhausted}
                   onClick={() =>
                     void perform(async () => {
                       loadRecord(
@@ -776,30 +779,42 @@ export default function Lab() {
                 >
                   Все четыре режима текущей задачи
                 </button>
+                <p>До 10 задач в пакете{quota.kind !== "unlimited" && " и не больше остатка"}. В одном JSON-файле может быть несколько задач.</p>
                 <Field label="Пакет файлов CSV/JSON">
                   <input
                     type="file"
                     multiple
                     accept=".csv,.json"
-                    onChange={(e) =>
-                      setBatchFiles(Array.from(e.target.files ?? []))
-                    }
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      setPrepared(null);
+                      setBatchError("");
+                      if (files.length) void perform(async () => {
+                        try {
+                          setPrepared(await prepareBatch(files));
+                        } catch (e) {
+                          setBatchError(e instanceof Error ? e.message : "Не удалось прочитать пакет.");
+                        }
+                      });
+                    }}
                   />
                 </Field>
+                {batchError && <p className="form-error" role="alert">{batchError}</p>}
+                {prepared && (
+                  <p role="status">
+                    {prepared.items.map((item) => item.name).join(", ")} · задач: {prepared.count}.
+                    {quota.kind !== "unlimited" && ` Для запуска нужно ${comparisons(prepared.count)}.`}
+                    {overQuota && " Уменьшите пакет до доступного остатка."}
+                  </p>
+                )}
                 <button
-                  disabled={!batchFiles.length}
+                  disabled={!prepared || overQuota}
                   onClick={() =>
                     void perform(async () => {
-                      const items = await Promise.all(
-                        batchFiles.map(async (f) => ({
-                          name: f.name,
-                          format: f.name.endsWith(".csv") ? "csv" : "json",
-                          content: await readUpload(f),
-                        })),
-                      );
+                      if (!prepared || overQuota) return;
                       setBatch(
                         await request("/experiments/batch", {
-                          items,
+                          items: prepared.items,
                           modes: "all",
                           overrides: overrides(),
                           sensitivity: false,
@@ -866,10 +881,11 @@ export default function Lab() {
                         Открыть
                       </button>
                       <button
+                        disabled={exhausted}
                         onClick={() =>
                           void perform(async () => {
                             const r = await request<LabExperiment>(
-                              "/experiments/" + h.experiment_id + "/repeat",
+                              "/experiments/" + encodeURIComponent(h.experiment_id) + "/repeat",
                               {},
                             );
                             loadRecord(r);

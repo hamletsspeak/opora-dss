@@ -9,10 +9,30 @@ import { runAgentTurn } from '../agent.js';
 import type { AppDeps } from '../deps.js';
 import { asyncRoute, HttpError, rateLimit } from '../http/middleware.js';
 import { explainRun } from '../llm/explain.js';
-import { ComparisonArchive, workspace } from '../reports/archive.js';
+import { OpenRouterFree } from '../llm/providers/openrouter.js';
+import type { LlmService, ProviderSelection } from '../llm/service.js';
+import type { SavedComparison } from '../reports/archive.js';
+import { compare, sessionFor } from '../accounts/session.js';
 import { reportSection, type ReportData } from '../reports/data.js';
-import type { Reports } from '../reports/service.js';
 import { messagesSchema, sessionSchema, withAlternatives } from './session.js';
+
+const selectionSchema = z.object({
+  provider: z.string().min(1).max(32).optional(),
+  model: z.string().min(1).max(200).optional(),
+});
+
+async function dialogSelection(llm: LlmService, body: unknown): Promise<ProviderSelection> {
+  const { provider, model } = selectionSchema.parse(body);
+  if (!provider && !model && llm.registry.defaultId !== 'openrouter') return {};
+  const selected = !provider && model ? undefined : llm.registry.get(provider ?? llm.registry.defaultId);
+  if (selected && selected.info.configured && selected.info.kind !== 'mock') {
+    if (selected instanceof OpenRouterFree) {
+      const variant = await selected.forModel(model);
+      if (variant) return { provider: variant };
+    } else if (!model) return { provider };
+  }
+  throw new HttpError(400, 'Модель недоступна. Выберите другую модель.', 'provider_unavailable');
+}
 
 function readySession(input: unknown): SessionState {
   const session = sessionSchema.parse(input);
@@ -21,12 +41,10 @@ function readySession(input: unknown): SessionState {
   return { ...session, readyForAnalysis: true };
 }
 
-export function legacyRouter(deps: AppDeps, reports: Reports): Router {
+export function legacyRouter(deps: AppDeps): Router {
   const r = express.Router();
   const json = express.json({ limit: deps.config.jsonLimit });
   const llmLimit = rateLimit(deps.config.llmRatePerMinute);
-  const archive = new ComparisonArchive(deps.config.dataDir, deps.files);
-  const ownerOf = (req: Request) => workspace(req, Boolean(deps.files));
 
   r.post(
     '/chat',
@@ -40,14 +58,18 @@ export function legacyRouter(deps: AppDeps, reports: Reports): Router {
           session: sessionSchema.optional(),
         })
         .parse(req.body);
-      res.json(
-        await runAgentTurn({
-          llm: deps.llm,
-          messages: messages ?? [],
-          session: session ?? emptySession(),
-          userText: message,
-        }),
-      );
+      const { llm, account } = sessionFor(req);
+      const selection = await dialogSelection(llm, req.body);
+      const offline = account && llm.registry.defaultId === 'mock';
+      if (offline) await account.usage.offlineChat();
+      const reply = await runAgentTurn({
+        llm: offline ? null : llm,
+        selection,
+        messages: messages ?? [],
+        session: session ?? emptySession(),
+        userText: message,
+      });
+      res.json(reply);
     }),
   );
 
@@ -71,46 +93,53 @@ export function legacyRouter(deps: AppDeps, reports: Reports): Router {
     llmLimit,
     json,
     asyncRoute(async (req, res) => {
-      const owner = ownerOf(req);
-      const importing = req.path === '/audit';
+      const importing = /^\/audit\/?$/i.test(req.path);
       const input = importing ? (req.body?.audit ?? req.body) : req.body;
       const session = readySession(input?.session);
       const messages = messagesSchema.parse(input.messages);
       const params = importing ? (input.mcdmParams ?? input) : input;
       const samples = z.number().int().positive().max(20000).default(DEFAULT_MCDM_SAMPLES).parse(params.samples);
       const seed = z.number().int().min(0).max(4294967295).default(DEFAULT_MCDM_SEED).parse(params.seed);
-      const { analysis, run, sensitivity, problem } = runRobustMcdmDetailed(session, samples, seed);
-      const explanation = importing ? undefined : await explainRun(deps.llm, run, sensitivity);
-      const ts = Date.now();
-      const id = 'audit_' + ts + '_' + randomBytes(16).toString('hex');
-      const audit = {
-        ...buildAuditRecord({ id, ts, session, analysis, explanation: explanation?.text, messages }),
-        analysis,
-      };
-      const report: ReportData = {
-        id,
-        created: new Date(ts).toISOString(),
-        title: problem.context.title,
-        demo: session.usedDemoData,
-        sections: [reportSection(problem, run)],
-        explanation: explanation?.text,
-      };
-      await archive.put(owner, { audit, report });
+      const { llm, reports } = sessionFor(req);
+      const { result, quota } = await compare<SavedComparison>(req, {
+        compute: async () => {
+          const { analysis, run, sensitivity, problem } = runRobustMcdmDetailed(session, samples, seed);
+          const explanation = importing ? undefined : await explainRun(llm, run, sensitivity, await dialogSelection(llm, input));
+          const ts = Date.now();
+          const id = 'audit_' + ts + '_' + randomBytes(16).toString('hex');
+          const audit = {
+            ...buildAuditRecord({ id, ts, session, analysis, explanation: explanation?.text, messages }),
+            analysis,
+          };
+          const report: ReportData = {
+            id,
+            created: new Date(ts).toISOString(),
+            title: problem.context.title,
+            demo: session.usedDemoData,
+            sections: [reportSection(problem, run)],
+            explanation: explanation?.text,
+          };
+          const explanationMeta = explanation && {
+            source: explanation.source, provider_notice: explanation.provider_notice, rejected: explanation.rejected,
+            provider: explanation.llm?.provider ?? null, model: explanation.llm?.model ?? null,
+          };
+          return { audit, report, explanationMeta };
+        },
+        id: item => item.audit.id,
+        save: ({ archive, owner }, item) => archive.put(owner, item),
+        load: id => getSaved(req, id),
+      });
+      const { audit, report } = result;
       const pdf = await reports.prepare(report);
       if (importing) {
-        res.json({ audit, ok: true, report: pdf });
+        res.json({ audit, ok: true, report: pdf, quota });
         return;
       }
       res.json({
-        analysis,
-        explanation: explanation?.text,
-        explanation_meta: explanation && {
-          source: explanation.source,
-          provider_notice: explanation.provider_notice,
-          rejected: explanation.rejected,
-          provider: explanation.llm?.provider ?? null,
-          model: explanation.llm?.model ?? null,
-        },
+        analysis: audit.analysis,
+        explanation: report.explanation,
+        explanation_meta: result.explanationMeta,
+        quota,
         audit,
         report: pdf,
       });
@@ -118,7 +147,8 @@ export function legacyRouter(deps: AppDeps, reports: Reports): Router {
   );
 
   async function getSaved(req: Request, id: string) {
-    const item = await archive.get(ownerOf(req), id);
+    const { archive, owner } = sessionFor(req);
+    const item = await archive.get(owner, id);
     if (!item) throw new HttpError(404, 'Сравнение не найдено', 'not_found');
     return item;
   }
@@ -131,7 +161,8 @@ export function legacyRouter(deps: AppDeps, reports: Reports): Router {
         res.json({ audit: (await getSaved(req, req.query.id)).audit });
         return;
       }
-      const items = await archive.list(ownerOf(req));
+      const { archive, owner } = sessionFor(req);
+      const items = await archive.list(owner);
       res.json({
         audits:
           req.query.summary === '1'
@@ -144,7 +175,7 @@ export function legacyRouter(deps: AppDeps, reports: Reports): Router {
     '/audit/:id/export',
     asyncRoute(async (req, res) => {
       const { audit, report } = await getSaved(req, String(req.params.id));
-      if (req.query.format === 'pdf') return reports.download(res, report);
+      if (req.query.format === 'pdf') return sessionFor(req).reports.download(res, report);
       if (req.query.format && req.query.format !== 'json') throw new HttpError(400, 'Выберите JSON или PDF');
       res
         .set('Cache-Control', 'private, no-store')

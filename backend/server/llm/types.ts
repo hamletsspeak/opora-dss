@@ -1,4 +1,4 @@
-export type ProviderKind = 'openai' | 'yandexgpt' | 'ollama' | 'llamacpp' | 'mock';
+export type ProviderKind = 'openai' | 'openrouter' | 'yandexgpt' | 'ollama' | 'llamacpp' | 'mock';
 
 export type LlmErrorCode =
   | 'config'

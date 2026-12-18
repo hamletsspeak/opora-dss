@@ -125,7 +125,7 @@ export async function explainRun(
       };
     if (llm.registry.get(record.provider)?.info.kind === 'mock')
       return { text: deterministic, source: 'deterministic', llm: record, provider_notice: 'Локальное объяснение: выбран демонстрационный провайдер, LLM не используется', rejected: null };
-    if (/p[_ ]?best|p[_ ]?worst|TOPSIS|\bseed\b|Монте.Карло|\b[wx]\s*\(/i.test(result.text) || /^[{[]/.test(result.text.trim()))
+    if (/```|<script\b|\b(?:def|function)\s+\w+\s*\(|p[_ ]?best|p[_ ]?worst|TOPSIS|\bseed\b|Монте.Карло|\b[wx]\s*\(/i.test(result.text) || /^[{[]/.test(result.text.trim()))
       return {
         text: deterministic, source: 'deterministic', llm: record,
         provider_notice: providerNotice(record, attempts),

@@ -1,8 +1,11 @@
 import { number, percent } from "./format";
 import { useState } from "react";
-import { download, readUpload, request } from "./api";
+import { download, readUpload, useLabApi } from "./api";
 import { Field, JsonView, Panel, Table, type Perform } from "./components";
-import type { Provider } from "./types";
+import { useAccount } from "../account";
+
+const maxModels = 2;
+const maxCalls = 8;
 
 interface Report {
   protocol: string;
@@ -24,65 +27,79 @@ interface Report {
   limitations?: string[];
 }
 export default function Benchmark({ perform }: { perform: Perform }) {
+  const { request } = useLabApi();
+  const { providers, checkingProviders, providerError, reloadProviders, profile: { quota } } = useAccount();
   const [cases, setCases] = useState<
     { case_id: string; family: string; text: string }[]
   >([]);
   const [selected, setSelected] = useState<string[]>([]);
-  const [providers, setProviders] = useState<Provider[]>([]);
-  const [chosen, setChosen] = useState(["mock"]);
+  const [chosen, setChosen] = useState<string[]>([]);
   const [report, setReport] = useState<Report | null>(null);
+  const models = chosen.filter((id) => providers.some((p) => p.id === id));
+  const available = !checkingProviders && !!providers.length && quota.remaining !== 0;
+  const caseLimit = Math.floor(maxCalls / Math.max(1, models.length));
+  const calls = selected.length * models.length;
+  const canRun = available && calls > 0 && calls <= maxCalls && models.length <= maxModels;
   return (
     <>
       <Panel title="Одинаковые постановки, разные модели">
         <p>
-          36 синтетических постановок с gold JSON. Mock — парсер по правилам.
-          Метрики считаются по исходным ответам до фильтрации выдуманных фактов.
+          Сравните извлечённые данные с эталонными ответами. За один запуск —
+          до 2 моделей и 8 обращений: число задач × число моделей.
         </p>
-        <button
+        {!checkingProviders && !providers.length && (
+          <div className="lab-row">
+            <p>{providerError ? "Список моделей не загрузился." : "Нет доступных моделей."} Можно открыть готовый отчёт ниже.</p>
+            <button type="button" onClick={reloadProviders}>Обновить список</button>
+          </div>
+        )}
+        {!cases.length && <button
+          disabled={!available}
           onClick={() =>
             void perform(async () => {
-              const [c, p] = await Promise.all([
-                request<{ cases: typeof cases }>("/llm-benchmark/cases"),
-                request<{ providers: Provider[] }>("/llm/providers"),
-              ]);
+              const c = await request<{ cases: typeof cases }>("/llm-benchmark/cases");
               setCases(c.cases);
-              setSelected(c.cases.map((x) => x.case_id));
-              setProviders(p.providers);
+              setSelected(c.cases.slice(0, 4).map((x) => x.case_id));
+              setChosen(providers.slice(0, maxModels).map((p) => p.id));
             })
           }
         >
-          Загрузить контрольный набор и провайдеров
-        </button>
+          Загрузить контрольный набор
+        </button>}
         {cases.length > 0 && (
-          <>
+          <fieldset disabled={!available} aria-label="Параметры сравнения моделей">
             <div className="lab-grid">
               {providers.map((p) => (
                 <label className="lab-check" key={p.id}>
                   <input
                     type="checkbox"
-                    checked={chosen.includes(p.id)}
+                    checked={models.includes(p.id)}
+                    disabled={!models.includes(p.id) &&
+                      (models.length >= maxModels || selected.length * (models.length + 1) > maxCalls)}
                     onChange={(e) =>
                       setChosen(
                         e.target.checked
-                          ? [...chosen, p.id]
-                          : chosen.filter((x) => x !== p.id),
+                          ? [...models, p.id]
+                          : models.filter((x) => x !== p.id),
                       )
                     }
                   />
-                  {p.id} · {p.model}
-                  {!p.configured && " (не настроен)"}
+                  {p.model} · {p.id}
                 </label>
               ))}
             </div>
+            {selected.length > 4 && providers.length > 1 && (
+              <p>Чтобы добавить вторую модель, оставьте до четырёх задач.</p>
+            )}
             <details>
               <summary>
-                Выбор постановок · {selected.length}/{cases.length}
+                Выбор задач · {selected.length} из {cases.length}
               </summary>
               <div className="lab-row">
                 <button
-                  onClick={() => setSelected(cases.map((c) => c.case_id))}
+                  onClick={() => setSelected(cases.slice(0, caseLimit).map((c) => c.case_id))}
                 >
-                  Выбрать все
+                  Выбрать первые {Math.min(cases.length, caseLimit)}
                 </button>
                 <button onClick={() => setSelected([])}>Снять все</button>
               </div>
@@ -91,6 +108,7 @@ export default function Benchmark({ perform }: { perform: Perform }) {
                   <input
                     type="checkbox"
                     checked={selected.includes(c.case_id)}
+                    disabled={!selected.includes(c.case_id) && selected.length >= caseLimit}
                     onChange={(e) =>
                       setSelected(
                         e.target.checked
@@ -104,28 +122,27 @@ export default function Benchmark({ perform }: { perform: Perform }) {
               ))}
             </details>
             <p>
-              По кнопке будут вызваны выбранные провайдеры:{" "}
-              {chosen.join(", ") || "не выбраны"}. Облачные модели расходуют
-              квоты по их тарифам. Fallback отключён; один повтор, temperature =
-              0. Запрос может занять несколько минут.
+              Выбрано задач: {selected.length}, моделей: {models.length}. Обращений: {calls} из {maxCalls}.
+              {" "}Запрос может занять несколько минут.
             </p>
             <button
               className="lab-primary"
-              disabled={!selected.length || !chosen.length}
+              disabled={!canRun}
               onClick={() =>
                 void perform(async () => {
+                  if (!canRun) return;
                   setReport(
                     await request<Report>("/llm-benchmark", {
-                      providers: chosen,
+                      providers: models,
                       case_ids: selected,
                     }),
                   );
                 })
               }
             >
-              Запустить сравнение · {selected.length * chosen.length} обращений
+              Запустить сравнение
             </button>
-          </>
+          </fieldset>
         )}
         <Field label="Открыть JSON-отчёт из CLI или предыдущего запуска">
           <input

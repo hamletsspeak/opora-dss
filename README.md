@@ -1,17 +1,19 @@
 # Klar — интеллектуальная СППР (MVP)
 
-[Диалог](http://127.0.0.1:5173/) и [Лаборатория](http://127.0.0.1:5173/lab) работают через отдельный HTTP API. Сервер выполняет расчёты, хранит историю и автоматически формирует PDF с графиками после сравнения. В Лаборатории доступны четыре режима M/W, анализ чувствительности, пакетные эксперименты, e-commerce backtest и сравнение LLM.
+Публичная витрина и приватное приложение: [Диалог](http://127.0.0.1:5173/) и [Лаборатория](http://127.0.0.1:5173/lab) работают через отдельный HTTP API. За регистрацию и вход отвечает Clerk. После входа доступны выбор модели в Диалоге, включая [OpenRouter Free](docs/deployment.md#openrouter-free), личная история и приватные PDF с графиками. В Лаборатории доступны четыре режима M/W, анализ чувствительности, пакетные эксперименты, e-commerce backtest и сравнение LLM.
+
+Для автономной локальной демонстрации без внешних ключей используйте `npm run dev:local`: поднимаются только loopback-адреса, два тестовых аккаунта и PGlite в памяти. Основной сервер требует настроенные Clerk, PostgreSQL и приватный Supabase Storage. Подписки выключены по умолчанию; условия тарифов не заданы.
 
 Репозиторий содержит два самостоятельных проекта. У каждого есть собственные `package.json`, lock-файл, конфигурация TypeScript и Dockerfile.
 
 | Проект | Назначение | Запуск из корня |
 | --- | --- | --- |
-| [backend](backend/README.md) | Express, вычисления, хранилище, LLM и PDF | `docker compose -f backend/compose.yaml up -d --build --wait` |
+| [backend](backend/README.md) | Express, вычисления, PostgreSQL, Clerk, Supabase Storage, LLM и PDF | `npm run dev:local` для демо; `npm start` после настройки окружения; Docker — `docker compose -f backend/compose.yaml up -d --build --wait` |
 | [frontend](frontend/README.md) | Интерфейс React и HTTP-клиент | `npm --prefix frontend ci`, затем `npm --prefix frontend run dev` |
 
-Чтобы запустить оба сервиса в Docker, выполните `docker compose up -d --build --wait`. Для этого достаточно Docker с Linux-контейнерами и Compose 2.24+. Ключи провайдеров задаются только в `backend/.env`.
+Для запуска обоих сервисов в Docker нужны Docker с Linux-контейнерами, Compose 2.24+ и заполненный `backend/.env`. Параметры подключения задаются только в серверном окружении.
 
-См. [запуск и Docker](docs/deployment.md), [Лаборатория](docs/laboratory.md), [e-commerce](docs/ecommerce.md) и [LLM benchmark](docs/llm-benchmark.md).
+См. [развёртывание](docs/deployment.md), [Лаборатория](docs/laboratory.md), [e-commerce](docs/ecommerce.md), [LLM benchmark](docs/llm-benchmark.md) и [тестовый контур подписок](docs/billing-staging.md).
 
 Документ для научного руководителя. Описание архитектуры и соответствия теме ВКР; инструкция по запуску — в конце.
 
@@ -21,7 +23,7 @@
 | | |
 |---|---|
 | Репозиторий | https://github.com/hamletsspeak/opora-dss |
-| Сайт на Vercel | [Диалог](https://opora-dss.vercel.app/) · [Лаборатория](https://opora-dss.vercel.app/lab) · [Состояние API](https://opora-dss.vercel.app/api/health) |
+| Публикация | корневой `vercel.json` после настройки Clerk, PostgreSQL и Supabase Storage; см. [развёртывание](docs/deployment.md) |
 
 ## 1. Постановка задачи
 
@@ -31,53 +33,51 @@ Klar разделяет роли:
 
 | Компонент | Роль |
 |-----------|------|
-| LLM-агент | Диалог, извлечение структуры сессии, пояснение уже посчитанных метрик |
+| LLM-агент | В Диалоге определяет тип запроса и извлекает данные для сравнения. Текст реплики формирует сервер по проверенным данным. После расчёта модель поясняет готовые метрики |
 | Робастный MCDM (`runRobustMcdm`) | Детерминированное (при фиксированном seed) ранжирование в TypeScript **без** LLM |
 
 Итог для ЛПР — не «мнение модели», а **частота победы** альтернатив при неопределённости весов/оценок плюс краткое текстовое объяснение цифр.
 
 ## 2. Архитектура потока данных
 
-1. **Клиент React** показывает диалог и результаты. Модуль `frontend/src/api.ts` отправляет запросы в Express. По умолчанию клиент обращается к `/api` через прокси. Отдельный адрес задаётся в `VITE_API_URL`.
-2. **Сервер** обрабатывает сообщения, собирает `SessionState`, загружает примеры, разбирает альтернативы и проверяет готовность задачи.
-3. **Вычислительное ядро** на сервере ранжирует варианты. LLM поясняет готовые метрики. Без модели используется текст по результатам расчёта.
-4. **Архив и PDF** сохраняют исходные данные и результат. В отчёте приводятся лидер, частота первого места, средние веса, параметры и вывод. При скачивании сохранённого PDF новый расчёт не выполняется.
+1. **Клиент React** показывает публичную витрину, Диалог и Лабораторию. После входа через Clerk клиент передаёт токен сессии в `Authorization: Bearer …`. Расчёты дополнительно получают UUID операции в `Idempotency-Key`.
+2. **Сервер** проверяет токен через `@clerk/backend` и запрашивает у Clerk подтверждённый основной email. UUID владельца вычисляется из проверенного ID пользователя Clerk. Клиент не может указать владельца в запросе.
+3. **Учёт запросов.** В разработке квоты временно отключены. При `KLAR_REQUEST_LIMITS=on` сервер проверяет остаток сравнений и дневные лимиты токенов, вызовов и задач в PostgreSQL. Бюджет платных провайдеров проверяется всегда. Повтор расчёта с тем же ключом и телом возвращает сохранённый результат без нового вызова модели.
+4. **Вычислительное ядро** ранжирует варианты. LLM поясняет готовые метрики. Без модели используется текст по результатам расчёта.
+5. **Личная история и PDF** сохраняются в PostgreSQL (схема `klar`, доступ только через сервер и RLS владельца) и приватном Supabase Storage. PDF содержит лидер, частоту первого места, средние веса, параметры и вывод. При скачивании сохранённого PDF новый расчёт не выполняется; чужой идентификатор возвращает 404.
 
 ```mermaid
 sequenceDiagram
   participant U as ЛПР (UI)
-  participant C as API /api/chat
-  participant A as LLM-агент
-  participant S as SessionState
-  participant D as API /api/demo
-  participant Z as API /api/analyze
+  participant A as API / сессия
+  participant Q as Квота и PostgreSQL
+  participant L as LLM-агент
   participant M as Ядро MCDM (TS)
-  participant E as Объяснение
-  participant P as Архив и генератор PDF
+  participant S as Архив и приватный Storage
 
-  U->>C: сообщение + prior messages + session
-  C->>A: runAgentTurn
-  A->>S: sessionPatch (критерии, интервалы, важность)
-  A-->>U: reply, offerDemo, canAnalyze
+  U->>A: сообщение + session + Bearer token
+  A->>Q: проверить аккаунт и лимиты
+  A->>L: runAgentTurn
+  L-->>U: reply, session, offerDemo, canAnalyze
 
   opt демо-альтернативы
-    U->>D: session
-    D->>S: applyDemoSuppliers
-    D-->>U: session, canAnalyze
+    U->>A: /api/demo + session
+    A-->>U: session, canAnalyze
   end
 
-  U->>Z: session + messages
-  Z->>M: runRobustMcdmDetailed
-  M-->>Z: ranking, winRate, sensitivity
-  Z->>E: объяснить метрики (без пересчёта)
-  E-->>Z: пояснение
-  Z->>P: сохранить результат и сформировать PDF
-  P-->>Z: статус PDF
-  Z-->>U: analysis + explanation + audit + report
-  U->>Z: GET /api/audit/{id}/export?format=pdf
-  Z->>P: прочитать PDF
-  P-->>Z: документ
-  Z-->>U: application/pdf
+  U->>A: POST /api/analyze + Idempotency-Key
+  A->>Q: резерв сравнения
+  Q-->>A: резерв подтверждён или 402 при исчерпании
+  A->>M: runRobustMcdmDetailed
+  M-->>A: ranking, winRate, sensitivity
+  A->>L: объяснить метрики (без пересчёта)
+  L-->>A: пояснение
+  A->>Q: сохранить документ и подтвердить резерв
+  A->>S: сформировать и сохранить PDF владельца
+  A-->>U: analysis + explanation + audit + quota + report
+  U->>A: GET /api/audit/{id}/export?format=pdf + Bearer
+  A->>S: проверить владельца и прочитать PDF
+  S-->>U: application/pdf
 ```
 
 Лаборатория использует `/api/v1`. Для эксперимента PDF доступен по `GET /api/v1/experiments/:id/export?format=pdf`. Каждый успешный режим начинается с новой страницы.
@@ -99,22 +99,29 @@ LLM **не** семплирует и **не** задаёт итоговый по
 | Файл | Назначение |
 |------|------------|
 | `backend/shared/mcdm.ts` | `runRobustMcdm` (TOPSIS + WSM + VIKOR); самотест `mcdm.selftest.ts` |
-| `backend/server/reports/archive.ts` | Архив результатов сравнений |
+| `backend/server/accounts/auth.ts` | Проверка сессии Clerk и определение владельца |
+| `backend/server/accounts/db.ts`, `schema.sql` | PostgreSQL, транзакции и RLS владельца в схеме `klar` |
+| `backend/server/accounts/usage.ts` | Резервы сравнений, квоты, дневные лимиты, токены и бюджет |
+| `backend/server/accounts/files.ts`, `files.sql` | Документы в PostgreSQL и приватные PDF в Supabase Storage |
+| `backend/server/reports/archive.ts` | Личный архив сравнений |
+| `backend/server/billing/` | Выключенный по умолчанию тестовый контур подписок |
+| `backend/server/routes/legacy.ts`, `v1.ts`, `ecommerce.ts`, `benchmark.ts` | API Диалога, экспериментов, e-commerce и LLM benchmark |
 | `backend/shared/experiment.ts` | Фиксированный датасет эксперимента; `docs/experiment.md` |
-| `backend/python/mcdm/` | Порт ядра + `backend/python/server.py` (`POST /analyze`) |
 | `backend/server/agent.ts`, `backend/server/llm/explain.ts` | Диалог и объяснение результатов |
-| `backend/server/routes/legacy.ts`, `backend/server/routes/v1.ts` | API диалога и экспериментов |
 | `backend/server/reports/` | Построение графиков, генерация и выдача PDF |
-| `backend/shared/types.ts` | Контракт сессии / результата / agreement |
-| `frontend/src/App.tsx` | UI Klar; в chat — **prior** history + текущее `message` |
+| `frontend/src/Root.tsx`, `account.ts` | Вход через Clerk или локальный тестовый аккаунт, черновик и профиль |
+| `frontend/src/components/Welcome.tsx`, `Login.tsx`, `Account.tsx` | Витрина, модал входа, квота и профиль |
+| `frontend/src/App.tsx`, `lab/` | Диалог, результаты, Лаборатория |
 
 ## 5. Ограничения MVP
 
-- Нет аккаунтов. История чата привязана к ключу в браузере, эксперименты Лаборатории общие.
+- При включённых квотах бесплатный лимит — три успешных сравнения на аккаунт. Реальные тарифы, цены, сроки и лимиты платных пакетов не согласованы; оплата по умолчанию выключена, профиль показывает «Подписка недоступна». Тестовый контур подписок не выдаёт доступ по редиректу или неподтверждённому событию.
+- Старые общие записи (`backend/data/runs`, Vercel Blob) не переносятся и не привязываются к аккаунтам автоматически. Новая история начинается с подтверждённого аккаунта.
 - Качество извлечения зависит от LLM (есть эвристический fallback).
 - Демо-альтернативы — учебный сценарий, не каталог поставщиков.
 - Нет полноценного PWA service worker.
 - Источник истины по рангу — метрики MCDM; текст LLM лишь поясняет их.
+- Для входа нужен проект Clerk, для хранения PDF — приватный bucket Supabase Storage. Автономный режим и тесты используют локальные данные.
 
 ## 6. Соответствие теме ВКР
 
@@ -130,9 +137,10 @@ LLM **не** семплирует и **не** задаёт итоговый по
 npm ci
 npm run setup
 npm run build
-npm start
 ```
 
-Команда `npm run setup` устанавливает зависимости каждого проекта и создаёт `backend/.venv`. Команда `npm start` запускает локальные API и просмотр собранного клиента. Для наблюдения за изменениями есть `npm run dev`. Если уже запущен сервер в Docker, для работы с клиентом выполните только команды для frontend из таблицы.
+Команда `npm run setup` устанавливает зависимости каждого проекта и создаёт `backend/.venv`. Для автономного локального запуска с тестовыми аккаунтами используйте `npm run dev:local` (API на `127.0.0.1:8787`, клиент на `127.0.0.1:5173`). Данные PGlite и PDF живут в памяти процесса и исчезают после остановки.
+
+Основной сервер запускается командой `npm start` после настройки Clerk, PostgreSQL и Supabase Storage по [инструкции по развёртыванию](docs/deployment.md). Для наблюдения за изменениями есть `npm run dev`.
 
 Проверки `npm run lint`, `npm test` и `npm run test:mcdm` выполняются из корня. Команда `npm run check:contracts` сравнивает клиентские типы с типами ответов API на этапе разработки. Отдельная сборка каждого проекта не зависит от этой проверки.

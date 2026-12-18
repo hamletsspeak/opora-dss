@@ -3,7 +3,10 @@ import {
   MessageRow,
   type Activity,
 } from "./components/ChatMessages";
-import { DecisionArt } from "./components/DecisionArt";
+import { Welcome } from "./components/Welcome";
+import { QuotaNotice } from "./components/Account";
+import { ModelPicker } from "./components/ModelPicker";
+import { dialogModels, useAccount } from "./account";
 import { Modal } from "./components/Modal";
 import "./components/decision.css";
 import "./components/results.css";
@@ -17,7 +20,6 @@ import type {
   Importance,
   SessionState,
 } from "./contracts";
-import { api, downloadResult } from "./api";
 import { ProductShell } from "./components/ProductShell";
 import { InterfaceIcon } from "./components/InterfaceIcon";
 import {
@@ -37,9 +39,6 @@ const initialDraft: SessionState = {
   usedDemoData: false,
 };
 
-const EXAMPLE =
-  "Я выбираю поставщика. Есть цена, срок поставки, процент брака и минимальная партия. По цене точно сказать не могу — примерно 450–500 рублей. Цена и срок для меня наиболее важны, но насколько именно — не знаю.";
-
 const STEPS = [
   {
     title: "Опишите задачу",
@@ -54,27 +53,6 @@ const STEPS = [
     body: "Нажмите «Сравнить варианты». Klar покажет, как часто каждый вариант занимает первое место при разных оценках и весах.",
   },
 ];
-
-const TEMPLATES = [
-  {
-    icon: "box",
-    title: "Выбрать поставщика",
-    description: "Цена, сроки и качество",
-    text: EXAMPLE,
-  },
-  {
-    icon: "briefcase",
-    title: "Выбрать работу",
-    description: "Зарплата, график и условия",
-    text: "Хочу сравнить предложения о работе. Для меня важны зарплата, интересные задачи, возможность работать удалённо и время на дорогу. Помоги определить критерии — затем добавлю предложения.",
-  },
-  {
-    icon: "laptop",
-    title: "Подобрать ноутбук",
-    description: "Бюджет и характеристики",
-    text: "Выбираю ноутбук для работы. Важны цена, производительность, вес и время работы от батареи. Помоги структурировать выбор — модели и их характеристики добавлю сам.",
-  },
-] as const;
 
 const IMPORTANCE_OPTS: { value: Importance; label: string }[] = [
   { value: "high", label: "важно" },
@@ -117,6 +95,7 @@ function ReportActions({
   id: string;
   failed?: boolean;
 }) {
+  const { client: { downloadResult } } = useAccount();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(
     failed ? "Отчёт не сформирован. Повторите загрузку PDF." : "",
@@ -156,6 +135,7 @@ function ReportActions({
 }
 
 function ComparisonHistory() {
+  const { client: { api } } = useAccount();
   const [records, setRecords] = useState<AuditSummary[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -170,12 +150,12 @@ function ComparisonHistory() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [api]);
   if (error) return <p role="alert">{error}</p>;
   if (!records) return <p role="status">Загружаем историю…</p>;
   return records.length ? (
     <>
-      <p className="muted">Последние сравнения в этом браузере</p>
+      <p className="muted">Последние сравнения в вашем аккаунте</p>
       <div className="history-list">
         {records.map((record) => (
           <details key={record.id}>
@@ -296,11 +276,22 @@ function MethodCompare({ analysis }: { analysis: FlexibleAnalysis }) {
   );
 }
 
-export default function App() {
+export default function App({ initialText }: { initialText: string }) {
+  const account = useAccount();
+  const { client: { api }, profile: { quota }, openrouter, checkingProviders, providerError, reloadProviders } = account;
+  const exhausted = quota.remaining === 0;
+  const models = dialogModels(account);
+  const [modelId, setModelId] = useState("");
+  if (!modelId && models.length) setModelId(models[0].value);
+  const model = models.find((option) => option.value === modelId);
+  const lostModel = !!modelId && !model;
+  const canChat = !exhausted && !checkingProviders && !!model;
   const [screen, setScreen] = useState<Screen>("setup");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [session, setSession] = useState<SessionState>(initialDraft);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialText);
+  const [formError, setFormError] = useState("");
+  const [reviewError, setReviewError] = useState("");
   const [activity, setActivity] = useState<Activity | null>(null);
   const busy = activity !== null;
   const [offerDemo, setOfferDemo] = useState(false);
@@ -317,6 +308,7 @@ export default function App() {
     failed: boolean;
   } | null>(null);
   const [sessionConfirmed, setSessionConfirmed] = useState(false);
+  const reviewBlocked = busy || exhausted || (sessionConfirmed && (checkingProviders || lostModel));
   const [altPaste, setAltPaste] = useState("");
   const [altError, setAltError] = useState("");
   const [altOpen, setAltOpen] = useState(false);
@@ -376,6 +368,7 @@ export default function App() {
   }, [draft, screen]);
 
   function invalidateResults() {
+    setReviewError("");
     setAnalysis(null);
     setExplanation("");
     setLastAudit(null);
@@ -414,6 +407,7 @@ export default function App() {
   }
 
   async function confirmSession() {
+    setReviewError("");
     setActivity("confirm");
     try {
       const result = await api<{ session: SessionState }>("/confirm", {
@@ -422,14 +416,7 @@ export default function App() {
       setSession(result.session);
       setSessionConfirmed(true);
     } catch (e) {
-      setTaskOpen(false);
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: e instanceof Error ? e.message : "Проверьте данные.",
-        },
-      ]);
+      setReviewError(e instanceof Error ? e.message : "Проверьте данные.");
     } finally {
       setActivity(null);
     }
@@ -437,7 +424,8 @@ export default function App() {
 
   async function send(text: string) {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || !canChat) return;
+    setFormError("");
     setActivity("chat");
     setScreen("chat");
     setTaskOpen(false);
@@ -453,33 +441,37 @@ export default function App() {
         session: SessionState;
         offerDemo: boolean;
         canAnalyze: boolean;
+        unchanged?: boolean;
+        llm?: { mode: string; error: { code: string } | null };
       }>("/chat", {
+        ...model.request,
         message: trimmed,
         // prior history only — current turn is `message` (QA: avoid duplicate user turn)
         messages,
         session,
       });
-      invalidateResults();
-      setSession(data.session);
-      setOfferDemo(data.offerDemo);
-      setCanAnalyze(data.canAnalyze);
-      setAltOpen(false);
-      setSessionConfirmed(false);
+      if (data.llm?.mode === "rules" && data.llm.error) {
+        throw new Error(data.llm.error.code === "rate_limit"
+          ? "Провайдер временно ограничил запросы к этой модели. Выберите другую модель или повторите позже."
+          : "Модель не смогла обработать запрос. Попробуйте ещё раз или выберите другую модель.");
+      }
+      if (!data.unchanged) {
+        invalidateResults();
+        setSession(data.session);
+        setOfferDemo(data.offerDemo);
+        setCanAnalyze(data.canAnalyze);
+        setAltOpen(false);
+        setSessionConfirmed(false);
+      }
       setMessages([
         ...nextMessages,
         { role: "assistant", content: data.reply },
       ]);
     } catch (e) {
-      const detail = e instanceof Error ? e.message : "";
-      setMessages([
-        ...nextMessages,
-        {
-          role: "assistant",
-          content: detail
-            ? `Не удалось связаться с агентом: ${detail}`
-            : "Сервер не ответил. Повторите запрос.",
-        },
-      ]);
+      setMessages(messages);
+      setDraft(text);
+      if (!hasUserMessage) setScreen("setup");
+      setFormError(e instanceof Error ? e.message : "Не удалось отправить сообщение. Попробуйте ещё раз.");
     } finally {
       setActivity(null);
       if (finePointer)
@@ -488,6 +480,8 @@ export default function App() {
   }
 
   async function loadDemo() {
+    if (busy) return;
+    setFormError("");
     setActivity("demo");
     setScreen("chat");
     setMessages((m) => [
@@ -513,23 +507,18 @@ export default function App() {
       setSessionConfirmed(false);
       setMessages((m) => [...m, { role: "assistant", content: data.reply }]);
     } catch (e) {
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content:
-            e instanceof Error
-              ? e.message
-              : "Не удалось загрузить демо. Попробуйте ещё раз.",
-        },
-      ]);
+      setMessages(messages);
+      if (!hasUserMessage) setScreen("setup");
+      setTaskOpen(false);
+      setFormError(e instanceof Error ? e.message : "Не удалось загрузить пример. Попробуйте ещё раз.");
     } finally {
       setActivity(null);
     }
   }
 
   async function analyze() {
-    if (!sessionConfirmed) return;
+    if (!sessionConfirmed || reviewBlocked) return;
+    setReviewError("");
     setActivity("analysis");
     try {
       const data = await api<{
@@ -542,7 +531,7 @@ export default function App() {
           provider_notice?: string;
           rejected?: { reason: string } | null;
         };
-      }>("/analyze", { session, messages });
+      }>("/analyze", { session, messages, ...model?.request });
       const normalized = normalizeAnalysis(data.analysis);
       if (!normalized) {
         throw new Error("Ответ анализа без ранжирования");
@@ -556,16 +545,16 @@ export default function App() {
       setExplanationMeta(data.explanation_meta ?? null);
       setScreen("results");
     } catch (e) {
-      const msg =
-        e instanceof Error ? e.message : "Не удалось сравнить варианты";
-      setMessages((m) => [...m, { role: "assistant", content: msg }]);
-      setTaskOpen(false);
+      // Errors must not become chat turns: a retry needs the same request body.
+      setReviewError(e instanceof Error ? e.message : "Не удалось сравнить варианты. Попробуйте ещё раз.");
     } finally {
       setActivity(null);
     }
   }
 
   function resetAll() {
+    setFormError("");
+    setReviewError("");
     setMessages([]);
     setSession(initialDraft);
     setAnalysis(null);
@@ -664,6 +653,7 @@ export default function App() {
               </div>
             </div>
 
+            <QuotaNotice />
             <div className="result-metrics">
               <div className="result-leader">
                 <span className="result-leader-icon">
@@ -1018,7 +1008,11 @@ export default function App() {
         ref={textareaRef}
         value={draft}
         maxLength={8000}
-        onChange={(e) => setDraft(e.target.value)}
+        readOnly={activity === "chat"}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setFormError("");
+        }}
         placeholder={
           hasUserMessage
             ? "Напишите сообщение…"
@@ -1036,8 +1030,18 @@ export default function App() {
           }
         }}
       />
+      <ModelPicker
+        models={models}
+        selected={model}
+        disabled={busy || checkingProviders || !models.length}
+        placeholder={checkingProviders ? "Проверяем…" : lostModel ? "Выберите другую модель" : "Нет доступных моделей"}
+        onChange={(value) => {
+          setModelId(value);
+          setFormError("");
+        }}
+      />
       {!hasUserMessage &&
-        (draft ? (
+        (draft && canChat ? (
           <button
             className="demo-button"
             type="button"
@@ -1053,16 +1057,16 @@ export default function App() {
             className="demo-button"
             type="button"
             onClick={loadDemo}
-            disabled={busy}
+            disabled={busy || exhausted}
           >
-            <InterfaceIcon name="play" size={18} /> Попробовать демо
+            <InterfaceIcon name="play" size={18} /> Загрузить пример
           </button>
         ))}
       <button
         className="btn-primary send"
         data-sending={activity === "chat"}
         type="submit"
-        disabled={busy || (hasUserMessage && !draft.trim())}
+        disabled={busy || !canChat || !draft.trim()}
         aria-label={hasUserMessage ? "Отправить" : "Начать диалог"}
         title="Отправить (Enter)"
       >
@@ -1072,49 +1076,44 @@ export default function App() {
     </form>
   );
 
+  const chatNotice = formError ? (
+    <p className="form-error" role="alert">{formError}</p>
+  ) : !exhausted && !canChat ? (
+    <div className="chat-availability">
+      {checkingProviders ? (
+        <span role="status">Проверяем доступность диалога…</span>
+      ) : (
+        <>
+          {lostModel ? (
+            <span role="alert">Выбранная модель недоступна. Обновите список или выберите другую модель.</span>
+          ) : (
+            <span>
+              {providerError ? "Не удалось проверить доступность диалога." : "Диалог с ИИ пока недоступен."}{" "}
+              {openrouter?.configured === false && "Для OpenRouter Free не задан API-ключ. "}
+              Можно {hasUserMessage ? "проверить данные" : "загрузить пример"} или{" "}
+              <a href="/lab#problem">ввести данные в Лаборатории</a>.
+            </span>
+          )}
+          {(providerError || lostModel || openrouter?.configured) && (
+            <button type="button" className="text-button" onClick={reloadProviders}>Повторить</button>
+          )}
+        </>
+      )}
+    </div>
+  ) : null;
+
   if (!hasUserMessage) {
     return (
       <ProductShell {...shellProps}>
-        <main className="welcome">
-          <div className="welcome-body">
-            <DecisionArt />
-            <h1>Что будем сравнивать?</h1>
-            <p className="welcome-subtitle">
-              Klar поможет оценить варианты и найти лучший по вашим критериям.
-            </p>
-            {composer}
-            <section className="templates" aria-label="Примеры задач">
-              <h2>Или начните с примера</h2>
-              <div className="template-grid">
-                {TEMPLATES.map((template) => (
-                  <button
-                    type="button"
-                    className="template-card"
-                    key={template.icon}
-                    disabled={busy}
-                    onClick={() => {
-                      setDraft(template.text);
-                      textareaRef.current?.focus();
-                    }}
-                  >
-                    <span className={"template-icon " + template.icon}>
-                      <InterfaceIcon name={template.icon} size={22} />
-                    </span>
-                    <strong>{template.title}</strong>
-                    <span className="template-copy">
-                      {template.description}
-                    </span>
-                    <InterfaceIcon name="external" size={18} />
-                  </button>
-                ))}
-              </div>
-            </section>
-            <p className="welcome-tip">
-              <InterfaceIcon name="bulb" size={17} />
-              Можно указывать примерные значения и диапазоны
-            </p>
-          </div>
-        </main>
+        <Welcome busy={busy} onExample={(value) => {
+          setDraft(value);
+          setFormError("");
+          textareaRef.current?.focus();
+        }}>
+          {composer}
+          <QuotaNotice />
+          {chatNotice}
+        </Welcome>
         {popup}
       </ProductShell>
     );
@@ -1180,7 +1179,9 @@ export default function App() {
               )}
             </div>
             {composer}
-            {finePointer && (
+            {(!wide || !canAnalyze || altOpen) && <QuotaNotice />}
+            {chatNotice}
+            {finePointer && canChat && (
               <p className="composer-footnote">
                 Enter — отправить · Shift + Enter — новая строка
               </p>
@@ -1264,7 +1265,7 @@ export default function App() {
               <button
                 type="button"
                 className="btn-primary dock-cta"
-                disabled={busy || session.criteria.some((c) => !c.name.trim())}
+                disabled={reviewBlocked || session.criteria.some((c) => !c.name.trim())}
                 onClick={() =>
                   sessionConfirmed ? void analyze() : void confirmSession()
                 }
@@ -1275,6 +1276,9 @@ export default function App() {
                   size={18}
                 />
               </button>
+              <QuotaNotice />
+              {lostModel && !wide && <p className="form-error" role="alert">Выберите доступную модель на вкладке «Диалог».</p>}
+              {reviewError && <p className="form-error" role="alert">{reviewError}</p>}
               {session.criteria.some((c) => !c.name.trim()) && (
                 <p className="alt-error caption" role="alert">
                   Укажите название для каждого критерия.

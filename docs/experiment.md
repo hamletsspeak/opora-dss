@@ -90,4 +90,4 @@ cd python && python3 selftest.py
 ## Audit trail
 
 После `POST /api/analyze` ответ содержит `audit`: `{ id, ts, messages?, session, mcdmParams, ranking, methods, agreement, explanation, … }`.  
-После `POST /api/analyze` сервер сохраняет аудит и формирует PDF. История доступна по `GET /api/audit`, а файлы JSON и PDF по `GET /api/audit/:id/export?format=json` или `?format=pdf`. Клиент передаёт один и тот же ключ `X-Klar-Workspace` для расчёта, истории и скачивания.
+После `POST /api/analyze` сервер сохраняет аудит и формирует PDF в личном хранилище. История доступна по `GET /api/audit`, а файлы JSON и PDF по `GET /api/audit/:id/export?format=json` или `?format=pdf`. Запрос требует подтверждённой сессии аккаунта (`Authorization: Bearer …`), а расчёт — UUID в `Idempotency-Key`; повтор с тем же телом возвращает сохранённое сравнение без нового расчёта и списания. История и файлы других аккаунтов недоступны.

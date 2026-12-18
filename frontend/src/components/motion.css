@@ -1,7 +1,9 @@
 /* Decorative motion has its own clock. Pause preserves the current frame. */
+:root {
+  --ease-out: cubic-bezier(0.2, 0.75, 0.25, 1);
+}
 .product-shell {
   --play: running;
-  --ease-out: cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 .product-shell[data-paused="true"] {
   --play: paused;
@@ -249,8 +251,7 @@
     transform: scaleX(0);
   }
 }
-.modal[open],
-.lab-api-content:popover-open {
+.modal[open] {
   animation: pop 220ms var(--ease-out);
 }
 dialog[open]::backdrop {

@@ -104,7 +104,7 @@
 }
 .composer-dock .composer {
   padding: 0.75rem;
-  flex-wrap: nowrap;
+  row-gap: 0.25rem;
   border-radius: 1.125rem;
 }
 .composer-dock textarea {

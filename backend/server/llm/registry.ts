@@ -3,11 +3,12 @@ import { CallLog } from './callLog.js';
 import { MockProvider } from './providers/mock.js';
 import { OllamaProvider } from './providers/ollama.js';
 import { OpenAiCompatibleProvider } from './providers/openaiCompatible.js';
+import { OpenRouterFree } from './providers/openrouter.js';
 import { YandexGptProvider } from './providers/yandex.js';
 import { LlmService } from './service.js';
 import type { LLMProvider, Pricing, ProviderInfo, ProviderKind } from './types.js';
 
-export const PROVIDER_IDS: ProviderKind[] = ['openai', 'yandexgpt', 'ollama', 'llamacpp', 'mock'];
+export const PROVIDER_IDS: ProviderKind[] = ['openai', 'openrouter', 'yandexgpt', 'ollama', 'llamacpp', 'mock'];
 
 export class ProviderRegistry {
   private readonly byId: Map<string, LLMProvider>;
@@ -64,6 +65,7 @@ export function registryFromEnv(env: Env = process.env, fetchImpl?: typeof fetch
       local: false,
       fetchImpl,
     }),
+    new OpenRouterFree(clean(env.OPENROUTER_API_KEY), timeoutMs, fetchImpl),
     new YandexGptProvider({
       baseUrl: clean(env.YANDEX_BASE_URL) ?? 'https://llm.api.cloud.yandex.net',
       folderId: clean(env.YANDEX_FOLDER_ID),
@@ -123,4 +125,23 @@ export function serviceFromEnv(env: Env = process.env, opts: { dataDir?: string 
     maxRetries: Math.max(0, Math.min(3, Number(env.LLM_MAX_RETRIES ?? 1) || 0)),
     retryDelayMs: 1000,
   });
+}
+
+// Only explicitly enabled providers are available in the private application.
+// In particular, having an adapter for localhost is not proof of a running model.
+export function accountModels(env: Env, fetchImpl?: typeof fetch) {
+  const service = serviceFromEnv(env, { fetchImpl });
+  const { registry } = service;
+  const lab = (env.KLAR_LAB_PROVIDERS ?? '').split(',').map(p => p.trim()).filter(Boolean);
+  const allowed = new Set([registry.defaultId, ...registry.fallback, ...lab]);
+  if (registry.get('openrouter')?.info.configured) allowed.add('openrouter');
+  const providers = [...allowed].map(id => {
+    const provider = registry.get(id);
+    if (!provider?.info.configured || (id === 'mock' && id !== registry.defaultId))
+      throw new Error('Включён недоступный провайдер. Проверьте конфигурацию LLM.');
+    return provider;
+  });
+  if (registry.configErrors.length || registry.fallback.includes('mock'))
+    throw new Error('Проверьте конфигурацию LLM и резервных провайдеров.');
+  return new LlmService(new ProviderRegistry(providers, registry.defaultId, registry.fallback), service.log, service.opts);
 }

@@ -9,4 +9,4 @@
 - ключевые файлы и ограничения MVP;
 - ссылки: https://github.com/hamletsspeak/opora-dss · https://opora-dss.vercel.app
 
-Запуск и Vercel — в приложении к README.
+Запуск, настройка Clerk, PostgreSQL и Supabase Storage и публикация — в [deployment.md](deployment.md).

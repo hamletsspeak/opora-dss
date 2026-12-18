@@ -43,7 +43,6 @@ export interface SensitivityReport {
 
 export interface Provider {
   id: string;
-  title: string;
   model: string;
   configured: boolean;
 }

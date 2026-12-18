@@ -66,6 +66,7 @@ export async function requestJson(o: HttpOptions): Promise<HttpResult> {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...o.headers },
       body: o.body === undefined ? undefined : JSON.stringify(o.body),
       signal: ctrl.signal,
+      redirect: 'error',
     });
   } catch (e) {
     clearTimeout(timer);

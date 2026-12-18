@@ -11,6 +11,8 @@
     "lint": "oxlint"
   },
   "dependencies": {
+    "@clerk/localizations": "^4.30.0",
+    "@clerk/react": "^6.22.3",
     "@fontsource-variable/inter": "^5.3.2",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"

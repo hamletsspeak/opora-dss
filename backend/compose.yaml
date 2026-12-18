@@ -10,17 +10,16 @@ services:
     env_file:
       - path: .env
         required: false
+      - path: .env.local
+        required: false
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "8787"
-      DATA_DIR: /app/runtime
       REPORT_PYTHON: /app/.venv/bin/python
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://ollama:11434}
     ports:
       - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8787}:8787"
-    volumes:
-      - app-data:/app/runtime
     restart: unless-stopped
     stop_grace_period: 15s
     logging:
@@ -43,5 +42,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  app-data:
   ollama-data:

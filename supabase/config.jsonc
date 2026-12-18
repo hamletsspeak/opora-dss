@@ -1,0 +1,35 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  // Klar settings for hosted project yywiseyjkhqauiqsepar and local Supabase CLI.
+  "project_id": "opora-dss",
+
+  "db": {
+    "major_version": 17
+  },
+
+  "storage": {
+    "buckets": {
+      "klar-pdf": {
+        "public": false,
+        "file_size_limit": "50MiB",
+        "allowed_mime_types": ["application/pdf"]
+      }
+    }
+  },
+
+  "auth": {
+    // Default email templates stay unchanged on the free tier (link sign-in).
+    "site_url": "http://127.0.0.1:5173",
+    "additional_redirect_urls": [
+      "http://127.0.0.1:5173",
+      "http://127.0.0.1:5173/**",
+      "http://localhost:5173",
+      "http://localhost:5173/**"
+    ],
+    "email": {
+      "enable_confirmations": true,
+      // Keep the hosted project's existing value so config push only changes URLs.
+      "otp_length": 8
+    }
+  }
+}

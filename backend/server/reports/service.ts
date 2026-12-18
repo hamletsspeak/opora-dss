@@ -51,7 +51,8 @@ export async function saveAtomic(file: string, content: Buffer | string) {
 export class Reports {
   private readonly cache = new Map<string, Buffer>();
   private readonly pending = new Map<string, Promise<Buffer>>();
-  private queue = Promise.resolve();
+  // Sessions have separate files and caches, but share one bounded renderer.
+  private static queue = Promise.resolve();
 
   constructor(
     private readonly dir: string | null,
@@ -90,15 +91,15 @@ export class Reports {
     const existing = this.pending.get(key);
     if (existing) return existing;
     // Serialize the short-lived Python processes, including multiple concurrent batch imports.
-    const task = this.queue
+    const task = Reports.queue
       .then(() => this.create(key, json))
       .catch((error: unknown) => {
         this.logger.warn('pdf_failed', { id: data.id, code: (error as NodeJS.ErrnoException).code ?? 'render' });
-        throw new HttpError(503, 'Отчёт PDF недоступен. Проверьте Python и ReportLab на сервере.', 'pdf_unavailable');
+        throw new HttpError(503, 'PDF временно недоступен. Результат сохранён, повторите скачивание позже.', 'pdf_unavailable');
       })
       .finally(() => this.pending.delete(key));
     this.pending.set(key, task);
-    this.queue = task.then(
+    Reports.queue = task.then(
       () => undefined,
       () => undefined,
     );

@@ -2,7 +2,12 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { createApp } from '../server/app.js';
+import { httpApp, mountTools } from '../server/app.js';
+import { HttpError } from '../server/http/middleware.js';
+import { attachSession } from '../server/accounts/session.js';
+import { ComparisonArchive } from '../server/reports/archive.js';
+import { Reports } from '../server/reports/service.js';
+import { BlobRunStore } from '../server/storage.js';
 import type { AppConfig } from '../server/deps.js';
 import { MemoryRunStore } from '../server/experiments/store.js';
 import type { PrivateFiles } from '../server/storage.js';
@@ -22,19 +27,33 @@ import { suggestMapping } from '../shared/ecommerce/fields.js';
 const appInfo = { name: 'opora-dss', version: '1.0.0-test', commit: null, commit_source: null, worktree_dirty: null, node: process.version, platform: 'test' } as const;
 
 function config(over: Partial<AppConfig> = {}): AppConfig {
-  return { corsOrigins: null, apiToken: null, jsonLimit: '64kb', uploadLimit: '1mb', llmRatePerMinute: 0, dataDir: null, trustProxy: false, ...over };
+  return { corsOrigins: null, jsonLimit: '64kb', uploadLimit: '1mb', llmRatePerMinute: 0, trustProxy: false, ...over };
 }
 
-async function start(over: Partial<AppConfig> = {}, env: Record<string, string> = { LLM_PROVIDER: 'mock' }, files?: PrivateFiles) {
-  const app = createApp({
+async function start(over: Partial<AppConfig> & { dataDir?: string } = {}, env: Record<string, string> = { LLM_PROVIDER: 'mock' }, files?: PrivateFiles) {
+  // Regression harness for the old archive formats. The network entry point
+  // always uses createApp and verified sessions (covered in accounts.test.ts).
+  const deps = {
     app: { ...appInfo },
     llm: serviceFromEnv(env),
-    store: new MemoryRunStore(),
-    files,
     logger: silentLogger,
     config: config(over),
-    startedAt: new Date(),
+  };
+  const app = httpApp(deps);
+  const store = new MemoryRunStore();
+  const archive = new ComparisonArchive(over.dataDir ?? null, files);
+  const reports = new Reports(over.dataDir ?? null, deps.logger, files);
+  app.use('/api', (req, _res, next) => {
+    const owner = req.header('authorization') === 'Bearer alice' ? 'alice'
+      : req.header('authorization') === 'Bearer bob' ? 'bob' : 'fixture';
+    if ((files || over.dataDir) && owner === 'fixture') throw new HttpError(401, 'Test session required');
+    attachSession(req, {
+      archive, owner, reports, llm: deps.llm,
+      store: files ? new BlobRunStore(files, owner) : store,
+    });
+    next();
   });
+  mountTools(app, deps);
   const server: Server = await new Promise((r) => {
     const s = app.listen(0, '127.0.0.1', () => r(s));
   });
@@ -96,8 +115,8 @@ test('облачное хранилище сохраняет историю и P
   };
   const a = await start({}, undefined, files);
   t.after(() => a.server.close());
-  const auth = { 'X-Klar-Workspace': 'a'.repeat(64) };
-  const other = { 'X-Klar-Workspace': 'b'.repeat(64) };
+  const auth = { authorization: 'Bearer alice' };
+  const other = { authorization: 'Bearer bob' };
   const audit = await call(a.base, 'POST', '/api/audit', { session: applyDemoSuppliers(emptySession()), samples: 100 }, auth);
   const lab = await call(a.base, 'POST', '/api/v1/runs', { problem: supplierDemo, modes: ['MF_WF'] }, auth);
   assert.equal(audit.json.report.status, 'ready');
@@ -111,7 +130,7 @@ test('облачное хранилище сохраняет историю и P
   ]) {
     assert.equal((await call(b.base, 'GET', path, undefined, auth)).json[field].length, 1);
     assert.deepEqual((await call(b.base, 'GET', path, undefined, other)).json[field], []);
-    assert.equal((await call(b.base, 'GET', path)).status, 400);
+    assert.equal((await call(b.base, 'GET', path)).status, 401);
     const link = path + '/' + id + '/export?format=pdf';
     assert.equal((await call(b.base, 'GET', link, undefined, other)).status, 404);
     const response = await fetch(b.base + link, { headers: auth });
@@ -165,12 +184,11 @@ describe('HTTP API v1', () => {
     assert.equal((await call(srv.base, 'POST', '/api/v1/ecommerce/problem', { ...body, sku: 'SYNTH-1', cutoff: '2023-01', config: { assumptions: { horizon: 0 } } })).status, 400);
   });
 
-  test('health: версия, ядро, статус LLM без секретов; заголовки безопасности', async () => {
-    const r = await call(srv.base, 'GET', '/api/health');
+  test('метаданные эксперимента: версия и заголовки безопасности', async () => {
+    const r = await call(srv.base, 'GET', '/api/v1/meta');
     assert.equal(r.status, 200);
-    assert.equal(r.json.version, '1.0.0-test');
-    assert.equal(r.json.llm.default, 'mock');
-    assert.equal(r.json.llm.default_configured, true);
+    assert.equal(r.json.app.version, '1.0.0-test');
+    assert.ok(r.json.engine.version);
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
     assert.ok(r.headers.get('content-security-policy')?.includes("default-src 'self'"));
     assert.ok(r.headers.get('x-request-id'));
@@ -276,18 +294,18 @@ describe('HTTP API: защита', () => {
       }
       const preflight = await fetch(s.base + '/api/analyze', {method:'OPTIONS',headers:{
         origin:'https://client.test','Access-Control-Request-Method':'POST',
-        'Access-Control-Request-Headers':'authorization,content-type,x-klar-workspace',
+        'Access-Control-Request-Headers':'authorization,content-type,idempotency-key',
       }});
       assert.equal(preflight.status,204);
       assert.equal(preflight.headers.get('access-control-allow-origin'),'https://client.test');
-      assert.match(preflight.headers.get('access-control-allow-headers')!,/x-klar-workspace/i);
+      assert.match(preflight.headers.get('access-control-allow-headers')!,/idempotency-key/i);
     } finally {s.server.close();}
   });
 
-  test('Варианты, автоматический PDF и история по ключу браузера после перезапуска', async () => {
+  test('Варианты, автоматический PDF и файловый архив после перезапуска', async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'klar-pdf-'));
-    const auth = {authorization:'Bearer test-token','X-Klar-Workspace':'a'.repeat(64)};
-    const options = {dataDir,apiToken:'test-token'};
+    const auth = {authorization:'Bearer alice'};
+    const options = {dataDir};
     let s = await start(options);
     try {
       const session = clone(applyDemoSuppliers(emptySession()));
@@ -309,7 +327,7 @@ describe('HTTP API: защита', () => {
       assert.deepEqual(entries.json.audits.map((a: {id:string}) => a.id), [id]);
       const url = s.base+'/api/audit/'+id+'/export?format=pdf';
       assert.equal((await fetch(url)).status,401);
-      assert.equal((await fetch(url,{headers:{...auth,'X-Klar-Workspace':'b'.repeat(64)}})).status,404);
+      assert.equal((await fetch(url,{headers:{authorization:'Bearer bob'}})).status,404);
       const pdf = await fetch(url,{headers:auth});
       assert.equal(pdf.headers.get('content-type'),'application/pdf');
       assert.match(pdf.headers.get('content-disposition')!,/attachment;.*\.pdf/);
@@ -342,20 +360,6 @@ describe('HTTP API: защита', () => {
       await retry.arrayBuffer();
     } finally {
       restore();
-      s.server.close();
-    }
-  });
-
-  test('API_TOKEN: без токена 401, health открыт', async () => {
-    const s = await start({ apiToken: 'tok-123456' });
-    try {
-      assert.equal((await call(s.base, 'GET', '/api/health')).status, 200);
-      assert.equal((await call(s.base, 'GET', '/api/v1/experiments')).status, 401);
-      assert.equal((await call(s.base, 'GET', '/api/v1/llm-benchmark/cases')).status, 401);
-      assert.equal((await call(s.base, 'GET', '/api/v1/ecommerce/demo-dataset')).status, 401);
-      assert.equal((await call(s.base, 'POST', '/api/v1/llm-benchmark', { providers: ['mock'], case_ids: ['sourcing-exact'] })).status, 401);
-      assert.equal((await call(s.base, 'GET', '/api/v1/experiments', undefined, { authorization: 'Bearer tok-123456' })).status, 200);
-    } finally {
       s.server.close();
     }
   });

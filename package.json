@@ -7,6 +7,7 @@
     "setup": "npm --prefix frontend ci && npm --prefix backend ci && npm run setup:pdf",
     "setup:pdf": "npm --prefix backend run setup:pdf",
     "dev": "concurrently -k -n api,web -c teal,cyan \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:local": "concurrently -k -n api,web -c teal,cyan \"npm --prefix backend run dev:local\" \"npm run dev:web\"",
     "dev:web": "npm --prefix frontend run dev",
     "dev:api": "npm --prefix backend run dev",
     "build": "npm run build:api && npm run build:web && npm run check:contracts",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "concurrently": "^10.0.5",
+    "supabase": "^3.7.0",
     "typescript": "~6.0.2"
   }
 }

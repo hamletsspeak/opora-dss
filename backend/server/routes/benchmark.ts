@@ -3,9 +3,11 @@ import express from "express";
 import { z } from "zod";
 import { BenchmarkCorpus } from "../../shared/llm-eval/schema.js";
 import { runBenchmark } from "../llm-eval/runner.js";
+import { PROVIDER_IDS } from "../llm/registry.js";
 import type { AppDeps } from "../deps.js";
 import { asyncRoute, HttpError, rateLimit } from "../http/middleware.js";
 import { parseBody } from "./schemas.js";
+import { sessionFor } from "../accounts/session.js";
 
 export function benchmarkRouter(deps: AppDeps) {
   const r = express.Router();
@@ -29,10 +31,10 @@ export function benchmarkRouter(deps: AppDeps) {
         z.strictObject({
           providers: z
             .array(
-              z.enum(["mock", "openai", "yandexgpt", "ollama", "llamacpp"]),
+              z.enum(PROVIDER_IDS),
             )
             .min(1)
-            .max(5),
+            .max(PROVIDER_IDS.length),
           case_ids: z.array(z.string().max(64)).min(1).max(36),
         }),
         req.body,
@@ -45,6 +47,13 @@ export function benchmarkRouter(deps: AppDeps) {
         );
       const corpus = loadCorpus();
       const selected = new Set(body.case_ids);
+      const { llm, account } = sessionFor(req);
+      if (account) {
+        if (body.providers.some(id => id === 'mock' || !llm.registry.get(id)?.info.configured))
+          throw new HttpError(400, 'Выберите доступную модель.', 'provider_unavailable');
+        if (body.providers.length > 2 || body.providers.length * selected.size > 8)
+          throw new HttpError(400, 'Выберите до двух моделей и до восьми обращений за раз.', 'benchmark_limit');
+      }
       if (
         [...selected].some((id) => !corpus.cases.some((c) => c.case_id === id))
       )
@@ -53,7 +62,7 @@ export function benchmarkRouter(deps: AppDeps) {
       try {
         res.json(
           await runBenchmark(
-            deps.llm,
+            llm,
             {
               ...corpus,
               cases: corpus.cases.filter((c) => selected.has(c.case_id)),

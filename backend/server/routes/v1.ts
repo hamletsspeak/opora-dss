@@ -1,6 +1,5 @@
-import type { Reports } from '../reports/service.js';
-import { workspace } from '../reports/archive.js';
-import { BlobRunStore } from '../storage.js';
+import { compare, sessionFor } from '../accounts/session.js';
+import type { ExperimentRecord } from '../experiments/types.js';
 import { experimentReport } from '../reports/data.js';
 import express, { type Router } from 'express';
 import {
@@ -30,13 +29,14 @@ import {
   type RunOverrides,
 } from '../../shared/problem/index.js';
 import type { AppDeps } from '../deps.js';
-import { runBatch } from '../experiments/batch.js';
+import { batchSize, runBatch } from '../experiments/batch.js';
 import { EXPORT_TABLES, exportBatchCsv, exportCsv, type ExportTable } from '../experiments/export.js';
 import { repeatExperiment, runExperiment, summarize } from '../experiments/runner.js';
 import { asyncRoute, HttpError, rateLimit } from '../http/middleware.js';
 import { explainRun } from '../llm/explain.js';
 import { confirmDraft, formalize } from '../llm/formalize.js';
 import { PROMPT_VERSION } from '../llm/prompts.js';
+import { OpenRouterFree } from '../llm/providers/openrouter.js';
 import { sha256 } from '../llm/callLog.js';
 import {
   BatchBody,
@@ -63,14 +63,20 @@ function attachment(res: express.Response, name: string, type: string, body: str
   res.send(type === 'text/csv' ? `\ufeff${body}` : body);
 }
 
-export function v1Router(deps: AppDeps, reports: Reports): Router {
+export function v1Router(deps: AppDeps): Router {
   const r = express.Router();
   const json = express.json({ limit: deps.config.jsonLimit });
   const upload = express.json({ limit: deps.config.uploadLimit });
   const llmLimit = rateLimit(deps.config.llmRatePerMinute);
   const ctx = { app: deps.app };
-  const storage = (req: express.Request) =>
-    deps.files ? new BlobRunStore(deps.files, workspace(req, true)) : deps.store;
+  const storage = (req: express.Request) => sessionFor(req).store;
+  function checkProvider(req: express.Request, provider?: string) {
+    const { llm, account } = sessionFor(req);
+    const selected = llm.registry.get(provider ?? llm.registry.defaultId);
+    if (account && (!selected?.info.configured || selected.info.kind === 'mock'))
+      throw new HttpError(400, 'Выберите доступную модель.', 'provider_unavailable');
+    return llm;
+  }
 
   r.get('/meta', (_req, res) => {
     res.json({
@@ -108,7 +114,7 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
     json,
     asyncRoute(async (req, res) => {
       const b = parseBody(FormalizeBody, req.body);
-      const out = await formalize(deps.llm, b.text, { provider: b.provider, allowFallback: b.allow_fallback, domain: b.domain });
+      const out = await formalize(checkProvider(req, b.provider), b.text, { provider: b.provider, allowFallback: b.allow_fallback, domain: b.domain });
       res.status(out.status === 'ok' ? 200 : out.status === 'invalid_json' ? 422 : 502).json(out);
     }),
   );
@@ -134,19 +140,35 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
   });
 
   // ---- runs & experiments
+  const getRec = async (req: express.Request, id = String(req.params.id)) => {
+    const rec = await storage(req).get(id);
+    if (!rec) throw new HttpError(404, 'Эксперимент не найден', 'not_found');
+    return rec;
+  };
+  const successful = (rec: ExperimentRecord) => rec.runs.some(run => !!run.result);
+  async function calculate(req: express.Request, compute: () => ExperimentRecord | Promise<ExperimentRecord>) {
+    const { result, quota } = await compare(req, {
+      laboratory: true, compute,
+      load: id => getRec(req, id),
+      id: record => record.experiment_id,
+      units: record => successful(record) ? 1 : 0,
+      save: async ({ store }, record) => store.save(record),
+    });
+    const report = await sessionFor(req).reports.prepare(experimentReport(result));
+    return { ...result, report, quota };
+  }
   r.post('/runs', upload, async (req, res) => {
-    const store = storage(req);
     const b = parseBody(RunBody, req.body);
-    const rec = runExperiment(
+    const rec = await calculate(req, () => runExperiment(
       { problem: b.problem, modes: b.modes, overrides: b.overrides, extra_methods: b.extra_methods, sensitivity: b.sensitivity, label: b.label, source: b.source ?? null },
       ctx,
-    );
-    await store.save(rec);
-    res.status(201).json({ ...rec, report: await reports.prepare(experimentReport(rec)) });
+    ));
+    res.status(201).json(rec);
   });
-  r.post('/sensitivity', json, (req, res) => {
+  r.post('/sensitivity', json, async (req, res) => {
     const b = parseBody(SensitivityBody, req.body);
     const p = requireProblem(b.problem);
+    await sessionFor(req).account?.usage.labJob();
     const ov = b.overrides ?? {};
     switch (b.analysis) {
       case 'report':
@@ -171,18 +193,12 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
     const store = storage(req);
     res.json({ experiments: await store.list(limit), storage: { kind: store.kind } });
   });
-  const getRec = async (req: express.Request) => {
-    const rec = await storage(req).get(String(req.params.id));
-    if (!rec) throw new HttpError(404, 'Эксперимент не найден', 'not_found');
-    return rec;
-  };
   r.get('/experiments/:id', async (req, res) => {
     res.json(await getRec(req));
   });
   r.post('/experiments/:id/repeat', async (req, res) => {
-    const rec = repeatExperiment(await getRec(req), ctx);
-    await storage(req).save(rec);
-    res.status(201).json({ ...rec, report: await reports.prepare(experimentReport(rec)) });
+    const rec = await calculate(req, async () => repeatExperiment(await getRec(req), ctx));
+    res.status(201).json(rec);
   });
   r.post(
     '/experiments/:id/explain',
@@ -193,17 +209,17 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
       const rec = await getRec(req);
       const run = (b.mode ? rec.runs.find((x) => x.mode === b.mode) : [...rec.runs].reverse().find((x) => x.status === 'ok'))?.result;
       if (!run) throw new HttpError(422, 'Нет успешного расчёта для объяснения', 'no_run');
-      rec.explanation = await explainRun(deps.llm, run, rec.sensitivity, { provider: b.provider, allowFallback: b.allow_fallback });
+      rec.explanation = await explainRun(checkProvider(req, b.provider), run, rec.sensitivity, { provider: b.provider, allowFallback: b.allow_fallback });
       rec.explanation_mode = run.mode;
       await storage(req).save(rec);
-      await reports.prepare(experimentReport(rec));
+      await sessionFor(req).reports.prepare(experimentReport(rec));
       res.json(rec.explanation);
     }),
   );
   r.get('/experiments/:id/export', async (req, res) => {
     const rec = await getRec(req);
     const format = String(req.query.format ?? 'json');
-    if (format === 'pdf') return reports.download(res, experimentReport(rec));
+    if (format === 'pdf') return sessionFor(req).reports.download(res, experimentReport(rec));
     if (format === 'json') return attachment(res, `${rec.experiment_id}.json`, 'application/json', JSON.stringify(rec, null, 2));
     if (format !== 'csv') throw new HttpError(400, 'format: json, csv или pdf', 'bad_request');
     const table = String(req.query.table ?? 'ranking') as ExportTable;
@@ -212,15 +228,31 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
   });
   r.post('/experiments/batch', upload, async (req, res) => {
     const b = parseBody(BatchBody, req.body);
-    const { batch, records } = await runBatch(
-      b.items,
-      { modes: b.modes === 'all' || !b.modes ? undefined : b.modes, overrides: b.overrides, extra_methods: b.extra_methods, sensitivity: b.sensitivity, label: b.label },
-      ctx,
-      storage(req),
-    );
+    const { result: { batch, records }, quota } = await compare(req, {
+      laboratory: true,
+      requested: batchSize(b.items),
+      compute: () => runBatch(
+        b.items,
+        { modes: b.modes === 'all' || !b.modes ? undefined : b.modes, overrides: b.overrides, extra_methods: b.extra_methods, sensitivity: b.sensitivity, label: b.label },
+        ctx,
+      ),
+      id: result => result.batch.batch_id,
+      units: result => result.records.filter(successful).length,
+      save: async ({ store }, result) => {
+        for (const rec of result.records) await store.save(rec);
+        await store.saveBatch(result.batch);
+      },
+      load: async id => {
+        const batch = await storage(req).getBatch(id);
+        if (!batch) throw new HttpError(404, 'Пакет не найден', 'not_found');
+        const records = await Promise.all(batch.items.flatMap(item => item.experiment_id ? [getRec(req, item.experiment_id)] : []));
+        return { batch, records };
+      },
+    });
+    const { reports } = sessionFor(req);
     const summaries = [];
     for (const rec of records) summaries.push({ ...summarize(rec), report: await reports.prepare(experimentReport(rec)) });
-    res.status(201).json({ batch, summaries });
+    res.status(201).json({ batch, summaries, quota });
   });
   r.get('/batches', async (req, res) => {
     res.json({ batches: await storage(req).listBatches() });
@@ -239,7 +271,19 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
   });
 
   // ---- LLM providers
-  r.get('/llm/providers', (_req, res) => {
+  r.get('/llm/providers', async (req, res) => {
+    const { llm, account } = sessionFor(req);
+    if (account) {
+      const providers = llm.registry.list().filter(p => p.configured && p.id !== 'mock');
+      const router = llm.registry.get('openrouter');
+      const configured = router instanceof OpenRouterFree && router.info.configured;
+      res.json({
+        default: providers.find(p => p.is_default)?.id ?? null,
+        providers: providers.map(({ id, model, configured }) => ({ id, model, configured })),
+        openrouter: { configured, models: configured ? await router.freeModels() : [] },
+      });
+      return;
+    }
     res.json({
       default: deps.llm.registry.defaultId,
       fallback: deps.llm.registry.fallback,
@@ -253,6 +297,7 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
     llmLimit,
     json,
     asyncRoute(async (req, res) => {
+      if (sessionFor(req).account) throw new HttpError(403, 'Служебная проверка недоступна.', 'forbidden');
       const b = parseBody(HealthBody, req.body);
       const p = deps.llm.registry.get(b.provider);
       if (!p) throw new HttpError(404, `Провайдер «${b.provider}» не зарегистрирован`, 'not_found');
@@ -260,6 +305,7 @@ export function v1Router(deps: AppDeps, reports: Reports): Router {
     }),
   );
   r.get('/llm/calls', (req, res) => {
+    if (sessionFor(req).account) throw new HttpError(403, 'Журнал доступен только администратору.', 'forbidden');
     res.json({ calls: deps.llm.log.list(Math.min(1000, Math.max(1, Number(req.query.limit) || 100))) });
   });
 

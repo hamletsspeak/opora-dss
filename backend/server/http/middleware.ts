@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { CsvError } from '../../shared/csv.js';
 import { DatasetError } from '../../shared/ecommerce/dataset.js';
@@ -23,9 +23,8 @@ export class HttpError extends Error {
 }
 
 export function requestId(): RequestHandler {
-  return (req, res, next) => {
-    const incoming = req.header('x-request-id');
-    const id = incoming && /^[\w.-]{1,64}$/.test(incoming) ? incoming : randomUUID();
+  return (_req, res, next) => {
+    const id = randomUUID();
     res.locals.requestId = id;
     res.setHeader('X-Request-Id', id);
     next();
@@ -40,7 +39,7 @@ export function accessLog(logger: Logger): RequestHandler {
       logger.info('http', {
         req_id: res.locals.requestId,
         method: req.method,
-        path: req.path,
+        route: req.route?.path ?? 'unknown',
         status: res.statusCode,
         ms: Number((process.hrtime.bigint() - t0) / 1_000_000n),
         bytes_in: Number(req.header('content-length') ?? 0),
@@ -64,24 +63,12 @@ export function securityHeaders(): RequestHandler {
   };
 }
 
-/** Optional shared token for the API (set API_TOKEN on public deployments). GET /api/health stays open. */
-export function apiToken(token: string | null): RequestHandler {
-  if (!token) return (_req, _res, next) => next();
-  const want = Buffer.from(token);
-  return (req, _res, next) => {
-    if (req.path === '/health') return next();
-    const got = Buffer.from((req.header('authorization') ?? '').replace(/^Bearer\s+/i, ''));
-    if (got.length === want.length && timingSafeEqual(got, want)) return next();
-    next(new HttpError(401, 'Требуется токен доступа (Authorization: Bearer …)', 'unauthorized'));
-  };
-}
-
-/** Fixed-window limiter per client IP; used for endpoints that call paid LLM APIs. */
+/** Per-account when authenticated; otherwise per client IP. Daily limits also apply in SQL. */
 export function rateLimit(perMinute: number): RequestHandler {
   const hits = new Map<string, { start: number; n: number }>();
   return (req, res, next) => {
     if (perMinute <= 0) return next();
-    const key = req.ip ?? 'unknown';
+    const key = res.locals.identity?.id ?? req.ip ?? 'unknown';
     const now = Date.now();
     const h = hits.get(key);
     if (!h || now - h.start >= 60_000) {
@@ -91,7 +78,7 @@ export function rateLimit(perMinute: number): RequestHandler {
     }
     if (++h.n > perMinute) {
       res.setHeader('Retry-After', String(Math.ceil((h.start + 60_000 - now) / 1000)));
-      return next(new HttpError(429, `Слишком много запросов к LLM: не более ${perMinute} в минуту`, 'rate_limited'));
+      return next(new HttpError(429, `Слишком много запросов: не более ${perMinute} в минуту`, 'rate_limited'));
     }
     next();
   };
@@ -110,7 +97,8 @@ export function errorHandler(logger: Logger) {
     const send = (status: number, body: Record<string, unknown>) => {
       if (!res.headersSent) res.status(status).json({ ...body, request_id: reqId });
     };
-    if (err instanceof HttpError) return send(err.status, { error: err.message, code: err.code, details: err.details });
+    if (err instanceof HttpError) return send(err.status, { error: err.message, code: err.code, details: err.details,
+      ...('quota' in err ? { quota: err.quota } : {}) });
     if (err instanceof ProblemValidationError) return send(422, { error: 'Задача не прошла проверку', code: 'validation_failed', issues: err.issues });
     if (err instanceof DraftNotConfirmedError) return send(409, { error: err.message, code: 'draft_not_confirmed' });
     if (err instanceof ImportError) return send(400, { error: 'Ошибка импорта', code: 'import_failed', errors: err.errors });
@@ -125,7 +113,8 @@ export function errorHandler(logger: Logger) {
     const t = (err as { type?: string; status?: number } | null) ?? {};
     if (t.type === 'entity.too.large') return send(413, { error: 'Слишком большой запрос', code: 'payload_too_large' });
     if (t.type === 'entity.parse.failed') return send(400, { error: 'Тело запроса не является корректным JSON', code: 'bad_json' });
-    logger.error('unhandled', { req_id: reqId, err: err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 500) : String(err).slice(0, 500) });
-    send(500, { error: 'Внутренняя ошибка сервера', code: 'internal' });
+    // Database and provider errors can contain connection strings or request data.
+    logger.error('unhandled', { req_id: reqId, err: err instanceof Error ? err.name : 'unknown' });
+    send(500, { error: 'Не удалось завершить операцию. Данные в форме сохранены. Повторите запрос позже.', code: 'internal' });
   };
 }

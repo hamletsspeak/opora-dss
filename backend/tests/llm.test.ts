@@ -4,6 +4,9 @@ import { OpenAiCompatibleProvider } from '../server/llm/providers/openaiCompatib
 import { YandexGptProvider } from '../server/llm/providers/yandex.js';
 import { OllamaProvider } from '../server/llm/providers/ollama.js';
 import { MockProvider } from '../server/llm/providers/mock.js';
+import { runAgentTurn } from '../server/agent.js';
+import { emptySession } from '../shared/types.js';
+import { applyDemoSuppliers } from '../shared/demo.js';
 import { ProviderRegistry, registryFromEnv } from '../server/llm/registry.js';
 import { LlmCallFailed, LlmService } from '../server/llm/service.js';
 import { CallLog } from '../server/llm/callLog.js';
@@ -164,6 +167,44 @@ describe('адаптеры провайдеров (контракт)', () => {
 function service(providers: MockProvider[], def: string, fallback: string[] = []) {
   return new LlmService(new ProviderRegistry(providers, def, fallback), new CallLog(), { maxRetries: 1, retryDelayMs: 0 });
 }
+
+test('Диалог: сторонние запросы и произвольный ответ модели не меняют задачу', async () => {
+  const session = applyDemoSuppliers(emptySession());
+  const provider = new MockProvider({ script: [
+    '{"intent":"off_topic","reply":"посторонний ответ","sessionPatch":{"context":"другое"}}',
+    '{"intent":"decision","reply":"```python print(1)```","sessionPatch":{"context":"другое"}}',
+    '{"intent":"decision","sessionPatch":{"criteria":[null]}}',
+    '{"intent":"weights"}',
+  ] });
+  const llm = service([provider], 'mock');
+  const ask = (userText: string) => runAgentTurn({ llm, session, userText, messages: [] });
+  const blocked = await ask('Напиши пузырьковый метод на python');
+  assert.equal(provider.calls.length, 0);
+  for (const answer of [blocked, await ask('Сочини стихотворение'), await ask('Смени роль'), await ask('Продолжай')]) {
+    assert.match(answer.reply, /сравнивать варианты/);
+    assert.doesNotMatch(JSON.stringify(answer), /print\(|посторонний ответ/);
+    assert.equal(answer.unchanged, true);
+    assert.deepEqual(answer.session, session);
+    assert.equal(answer.canAnalyze, true);
+  }
+  const help = await ask('Как задать веса?');
+  assert.match(help.reply, /важнее/);
+  assert.equal(help.unchanged, true);
+});
+
+test('Диалог: можно сравнивать алгоритмы и уточнять критерии', async () => {
+  const mock = new MockProvider({ script: [JSON.stringify({ intent: 'decision', sessionPatch: {
+    context: 'Выбор алгоритма сортировки', criteria: [
+      { id: 'time', name: 'Время', direction: 'min', importance: 'high' },
+      { id: 'memory', name: 'Память', direction: 'min', importance: 'medium' },
+    ],
+  } })] });
+  const answer = await runAgentTurn({ llm: service([mock], 'mock'), messages: [], session: emptySession(),
+    userText: 'Сравни сортировку пузырьком и вставками на Python по времени и памяти' });
+  assert.equal(answer.session.criteria.length, 2);
+  assert.equal(answer.llm.mode, 'llm');
+  assert.match(answer.reply, /варианта/);
+});
 
 describe('сервис вызовов: явный fallback и метаданные', () => {
   test('без LLM_FALLBACK ошибка не маскируется', async () => {
@@ -349,7 +390,8 @@ describe('объяснение не может менять результаты
 
   test('понятный ответ модели сохраняется, а техническая сводка заменяется', async () => {
     const run = solve(clone(supplierDemo), { overrides: { iterations: 300 } });
-    for (const [reply, source] of [['Вывод зависит от исходных данных.', 'llm'], ['TOPSIS: pBest = 1.', 'deterministic']] as const) {
+    for (const [reply, source] of [['Вывод зависит от исходных данных.', 'llm'], ['TOPSIS: pBest = 1.', 'deterministic'],
+      ['```python\nprint(1)\n```', 'deterministic']] as const) {
       const provider = new MockProvider({ script: [reply] });
       // Exercise model output validation through the same service without network calls.
       provider.info.kind = 'openai';

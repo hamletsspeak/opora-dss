@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { InterfaceIcon } from "./InterfaceIcon";
 
 export function Modal({
@@ -11,6 +11,7 @@ export function Modal({
   onDismiss: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const heading = useId();
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -21,7 +22,7 @@ export function Modal({
     <dialog
       className="modal"
       ref={ref}
-      aria-labelledby="modal-heading"
+      aria-labelledby={heading}
       onCancel={onDismiss}
       onClick={(e) => {
         if (e.currentTarget === e.target) onDismiss();
@@ -29,7 +30,7 @@ export function Modal({
     >
       <div className="modal-content">
         <header>
-          <h2 id="modal-heading">{title}</h2>
+          <h2 id={heading}>{title}</h2>
           <button
             type="button"
             className="icon-button"

@@ -1,36 +1,3 @@
-.api-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 530;
-  border-radius: 0.625rem;
-  padding: 0.5rem 0.75rem;
-  flex: none;
-  background: var(--soft);
-}
-.api-trigger:hover {
-  color: var(--accent);
-}
-.lab-api-content {
-  position: fixed;
-  inset: calc(4rem + var(--safe-t)) clamp(1rem, 3vw, 3rem) auto auto;
-  margin: 0;
-  width: min(22rem, 100vw - 2rem);
-  border: 1px solid var(--edge);
-  background: var(--surface);
-  color: var(--ink);
-  padding: 1.25rem;
-  border-radius: 1rem;
-  box-shadow: 0 0.75rem 2rem #10295b1a;
-}
-.lab-api-content .lab-field {
-  margin: 0 0 0.5rem;
-}
-.lab-api-content small {
-  color: var(--muted);
-}
 .lab {
   margin: 0 auto;
   padding: clamp(1.75rem, 3.2vw, 3.125rem) clamp(1.25rem, 3.5vw, 3.75rem)
@@ -314,12 +281,6 @@
   }
 }
 @media (max-width: 600px) {
-  .api-trigger span {
-    display: none;
-  }
-  .api-trigger {
-    padding: 0.625rem;
-  }
   .lab {
     padding-inline: 1rem;
   }

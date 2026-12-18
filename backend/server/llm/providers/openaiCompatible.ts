@@ -12,7 +12,7 @@ import {
 
 export interface OpenAiCompatibleConfig {
   id: string;
-  kind: Extract<ProviderKind, 'openai' | 'llamacpp'>;
+  kind: Extract<ProviderKind, 'openai' | 'openrouter' | 'llamacpp'>;
   title: string;
   baseUrl: string;
   model: string;
@@ -36,11 +36,12 @@ interface ChatCompletion {
 export class OpenAiCompatibleProvider implements LLMProvider {
   readonly info: ProviderInfo;
 
-  constructor(private readonly cfg: OpenAiCompatibleConfig) {
+  constructor(protected readonly cfg: OpenAiCompatibleConfig) {
     const missing: string[] = [];
-    if (cfg.requireKey && !cfg.apiKey) missing.push(cfg.kind === 'openai' ? 'OPENAI_API_KEY' : 'LLAMACPP_API_KEY');
-    if (!cfg.baseUrl) missing.push(cfg.kind === 'openai' ? 'OPENAI_BASE_URL' : 'LLAMACPP_BASE_URL');
-    if (!cfg.model) missing.push(cfg.kind === 'openai' ? 'OPENAI_MODEL' : 'LLAMACPP_MODEL');
+    const prefix = cfg.kind.toUpperCase();
+    if (cfg.requireKey && !cfg.apiKey) missing.push(`${prefix}_API_KEY`);
+    if (!cfg.baseUrl) missing.push(`${prefix}_BASE_URL`);
+    if (!cfg.model) missing.push(`${prefix}_MODEL`);
     this.info = {
       id: cfg.id,
       kind: cfg.kind,
@@ -75,6 +76,7 @@ export class OpenAiCompatibleProvider implements LLMProvider {
         messages: req.messages,
         temperature: req.temperature ?? 0,
         max_tokens: req.maxTokens ?? 1500,
+        ...(this.cfg.kind === 'openrouter' ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
         ...(req.json ? { response_format: { type: 'json_object' } } : {}),
       },
       timeoutMs: req.timeoutMs ?? this.cfg.timeoutMs,

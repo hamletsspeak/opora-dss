@@ -67,7 +67,7 @@ export async function formalize(llm: LlmService, text: string, opts: FormalizeOp
     return {
       ...base,
       status: 'llm_error',
-      error: { code: e.last.code, message: `${ERROR_TEXT[e.last.code]}: ${e.last.message}` },
+      error: { code: e.last.code, message: ERROR_TEXT[e.last.code] },
       llm: null,
       attempts: e.attempts,
       provider_notice: providerNotice(null, e.attempts),

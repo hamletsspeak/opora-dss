@@ -1,25 +1,18 @@
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { readFile, readdir } from 'node:fs/promises';
-import type { Request } from 'express';
 import type { AuditRecord, McdmResult } from '../../shared/types.js';
-import { HttpError } from '../http/middleware.js';
 import type { ReportData } from './data.js';
+import type { Explanation } from '../llm/explain.js';
 import { saveAtomic } from './service.js';
 import { readJson, reverseTime, type PrivateFiles } from '../storage.js';
 
 export interface SavedComparison {
   audit: AuditRecord & { analysis: McdmResult };
   report: ReportData;
-}
-
-// A random browser key isolates chat history without sending credentials in URLs.
-export function workspace(req: Request, required = false) {
-  const key = req.header('X-Klar-Workspace');
-  if (!key && required) throw new HttpError(400, 'Укажите X-Klar-Workspace');
-  if (!key) return 'legacy';
-  if (!/^[0-9a-f]{64}$/.test(key)) throw new HttpError(400, 'Неверный ключ истории');
-  return createHash('sha256').update(key).digest('hex');
+  explanationMeta?: Pick<Explanation, 'source' | 'provider_notice' | 'rejected'> & {
+    provider: string | null;
+    model: string | null;
+  };
 }
 
 const auditId = /^audit_\d{13}_[0-9a-f]{32}$/;

@@ -1,10 +1,10 @@
 import { CallLog, estimateCost, newCallId, promptDigest, sha256, type CallPurpose, type LlmCallRecord } from './callLog.js';
 import type { ProviderRegistry } from './registry.js';
-import { LlmError, RETRIABLE, type CompletionRequest, type CompletionResult, type LLMProvider } from './types.js';
+import { LlmError, RETRIABLE, type CompletionRequest, type CompletionResult, type LLMProvider, type ProviderInfo } from './types.js';
 
 export interface ProviderSelection {
-  /** explicit provider id; default = LLM_PROVIDER */
-  provider?: string;
+  /** Registered id or a server-validated model for this request only. */
+  provider?: string | LLMProvider;
   /**
    * Try the providers from LLM_FALLBACK after a failure. Off by default when a provider is
    * requested explicitly (benchmarks must not silently mix models).
@@ -31,6 +31,7 @@ export class LlmCallFailed extends Error {
 export interface ServiceOptions {
   maxRetries: number;
   retryDelayMs: number;
+  beforeAttempt?: (provider: ProviderInfo, request: CompletionRequest, purpose: CallPurpose) => Promise<void>;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -43,7 +44,9 @@ export class LlmService {
   ) {}
 
   chainFor(sel: ProviderSelection): string[] {
+    if (typeof sel.provider === 'object') return [sel.provider.info.id];
     const primary = sel.provider ?? this.registry.defaultId;
+    if (primary === 'openrouter') return [primary];
     const allow = sel.allowFallback ?? sel.provider === undefined;
     return allow ? [primary, ...this.registry.fallback.filter((f) => f !== primary)] : [primary];
   }
@@ -59,7 +62,7 @@ export class LlmService {
     let last: LlmError | null = null;
     let firstFailure: LlmError | null = null;
     for (const id of chain) {
-      const provider = this.registry.get(id);
+      const provider = typeof sel.provider === 'object' ? sel.provider : this.registry.get(id);
       if (!provider) {
         last = new LlmError('config', id, `провайдер «${id}» не зарегистрирован`);
         attempts.push(this.errorRecord(purpose, req, digest, id, null, last, attempts.length + 1, chain[0], firstFailure));
@@ -67,6 +70,8 @@ export class LlmService {
         continue;
       }
       for (let k = 0; k <= this.opts.maxRetries; k++) {
+        // Policy and storage errors must never be treated as retryable model errors.
+        await this.opts.beforeAttempt?.(provider.info, req, purpose);
         const started = new Date();
         try {
           const result = await provider.complete(req);
@@ -157,7 +162,7 @@ export class LlmService {
       latency_ms: Date.now() - started.getTime(),
       status: 'error',
       error_code: err.code,
-      error_message: err.message,
+      error_message: this.opts.beforeAttempt ? err.code : err.message,
       http_status: err.httpStatus ?? null,
       temperature: req.temperature ?? 0,
       max_tokens: req.maxTokens ?? 1500,

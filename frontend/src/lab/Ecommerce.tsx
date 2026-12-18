@@ -1,7 +1,7 @@
 import { number, percent } from "./format";
 import { useState } from "react";
 import type { DecisionProblem } from "./types";
-import { download, getText, readUpload, request } from "./api";
+import { download, readUpload, useLabApi } from "./api";
 import { Field, JsonView, Panel, Table, type Perform } from "./components";
 
 interface Inspection {
@@ -45,6 +45,7 @@ export default function Ecommerce({
   perform: Perform;
   acceptProblem: (p: DecisionProblem) => void;
 }) {
+  const { request, getText } = useLabApi();
   const [content, setContent] = useState("");
   const [inspection, setInspection] = useState<Inspection | null>(null);
   const [mapping, setMapping] = useState<Record<string, string | null>>({});

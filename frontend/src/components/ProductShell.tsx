@@ -1,9 +1,8 @@
-import { setApiToken } from "../api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useAccount } from "../account";
 import { InterfaceIcon } from "./InterfaceIcon";
 import { SignalRibbon } from "./SignalRibbon";
 import { useMediaQuery } from "../useMediaQuery";
-import { useLaunch } from "../useLaunch";
 import "./product-shell.css";
 import "./motion.css";
 
@@ -52,16 +51,7 @@ function ThemeSwitch() {
   );
 }
 
-export function WorkspaceLayout({
-  children,
-  section,
-  title,
-  navigation,
-  footer,
-  busy,
-}: LayoutProps) {
-  useLaunch();
-  const [compact, setCompact] = useState(false);
+function useDisplayControls() {
   const [paused, setPaused] = useState(() => {
     try {
       return localStorage.getItem("klar-motion") === "paused";
@@ -81,6 +71,65 @@ export function WorkspaceLayout({
       // The preference still applies for this page.
     }
   }
+  const controls = (
+    <div className="display-controls">
+      <button
+        type="button"
+        className="icon-button motion-toggle"
+        aria-label={motionLabel}
+        title={motionLabel}
+        onClick={toggleMotion}
+      >
+        <InterfaceIcon name={paused ? "play" : "pause"} />
+      </button>
+      <ThemeSwitch />
+    </div>
+  );
+  return { paused, controls };
+}
+
+function Brand() {
+  return (
+    <div className="product-brand">
+      <img src="/favicon.svg" width="36" height="36" alt="" />
+      <span>Klar</span>
+    </div>
+  );
+}
+
+export function PublicLayout({ children, onLogin }: { children: ReactNode; onLogin?: () => void }) {
+  const { paused, controls } = useDisplayControls();
+  useEffect(() => { document.title = "Klar — Сравнение вариантов"; }, []);
+  return (
+    <div className="product-shell public-shell" data-paused={paused}>
+      <div className="product-main">
+        <div className="ambient" aria-hidden="true"><SignalRibbon /></div>
+        <header className="product-topbar">
+          <Brand />
+          {onLogin && (
+            <button type="button" className="text-button" onClick={onLogin} aria-haspopup="dialog">
+              Войти
+            </button>
+          )}
+          {controls}
+        </header>
+        <div className="product-content">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export function WorkspaceLayout({
+  children,
+  section,
+  title,
+  navigation,
+  footer,
+  busy,
+}: LayoutProps) {
+  const { paused, controls } = useDisplayControls();
+  const { openProfile, profile } = useAccount();
+  const [compact, setCompact] = useState(false);
   const mobile = useMediaQuery("(max-width: 800px)");
   const drawer = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -98,10 +147,7 @@ export function WorkspaceLayout({
   const sidebar = (
     <div className="sidebar-body">
       <div className="sidebar-head">
-        <div className="product-brand">
-          <img src="/favicon.svg" width="36" height="36" alt="" />
-          <span>Klar</span>
-        </div>
+        <Brand />
         <button
           type="button"
           className="icon-button"
@@ -167,47 +213,23 @@ export function WorkspaceLayout({
               {title}
             </span>
           </div>
-          <>
-            <button
-              className="api-trigger"
-              type="button"
-              popoverTarget="api-config"
-              aria-label="Доступ к API"
-              title="Доступ к API"
-            >
-              <InterfaceIcon name="lock" size={16} /> <span>Доступ к API</span>
-            </button>
-            <div id="api-config" className="lab-api-content" popover="auto">
-              <label className="lab-field">
-                <span>Токен доступа к серверу</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  onChange={(e) => setApiToken(e.target.value)}
-                />
-              </label>
-              <small>Хранится только в памяти вкладки.</small>
+          {busy && (
+            <div className="work-status is-busy" role="status">
+              <i aria-hidden="true" /> Обработка запроса
             </div>
-          </>
-          <div
-            className={busy ? "work-status is-busy" : "work-status"}
-            role="status"
+          )}
+          <button
+            className="profile-trigger"
+            type="button"
+            onClick={openProfile}
+            aria-haspopup="dialog"
+            aria-label="Профиль"
+            title={`Профиль · ${profile.email}`}
           >
-            <i aria-hidden="true" />
-            {busy ? "Обработка запроса" : "Готов к работе"}
-          </div>
-          <div className="display-controls">
-            <button
-              type="button"
-              className="icon-button motion-toggle"
-              aria-label={motionLabel}
-              title={motionLabel}
-              onClick={toggleMotion}
-            >
-              <InterfaceIcon name={paused ? "play" : "pause"} />
-            </button>
-            <ThemeSwitch />
-          </div>
+            <InterfaceIcon name="profile" size={19} />
+            <span>Профиль</span>
+          </button>
+          {controls}
         </header>
         <div className="product-content" ref={content}>
           {children}
