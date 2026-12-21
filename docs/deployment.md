@@ -40,11 +40,17 @@ npm run dev:local
 
 Для платных провайдеров (`openai`, `yandexgpt`) сервер требует HTTPS-адрес, ключ, положительные `*_PRICE_INPUT_PER_1M` / `*_PRICE_OUTPUT_PER_1M`, совпадающую валюту цен с `KLAR_BUDGET_CURRENCY` и дневной бюджет. Локальные `ollama`, `llamacpp` и OpenRouter Free не требуют бюджета.
 
-### OpenRouter Free
+<a id="openrouter-free"></a>
+
+### OpenRouter
 
 Создайте [ключ OpenRouter](https://openrouter.ai/keys), задайте `OPENROUTER_API_KEY` в `backend/.env` и перезапустите API. Чтобы использовать только бесплатные модели без настройки OpenAI, укажите `LLM_PROVIDER=openrouter` и оставьте `LLM_FALLBACK` и `KLAR_LAB_PROVIDERS` пустыми. Автономный режим `dev:local` внешние ключи не загружает.
 
 В Диалоге доступны [версии `:free`](https://openrouter.ai/docs/guides/routing/model-variants/free) Gemma 4 26B A4B, Gemma 4 31B, GLM 5.3 и Nemotron 3.5 Super VL. API кэширует каталог на 10 минут и проверяет поддержку текстового ввода, текстового ответа, `response_format` и нулевую цену входа, выхода и запроса. При сбое каталога эти модели временно скрыты. В Лаборатории сохраняется [автоматическая маршрутизация](https://openrouter.ai/docs/guides/routing/routers/free-models-router) `openrouter/free`. Вызовы OpenRouter не переключаются на платный резерв. Текст сообщений и контекст задачи передаются выбранному провайдеру. Доступность и ограничения самого OpenRouter сохраняются.
+
+Платные варианты в Диалоге: Qwen4 35B A3B ($0.02/$0.15) и GLM 5.3 Flash ($0.042/$0.184). Цены указаны в USD за миллион входных/выходных токенов. Эти варианты вызываются только при явном выборе, требуют положительного `KLAR_DAILY_BUDGET` и `KLAR_BUDGET_CURRENCY=USD`. Запросы ограничены указанными тарифами и нулевой платой за запрос, даже когда пользовательские квоты отключены.
+
+OpenAI по умолчанию использует [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) ($0.10/$0.50). При обновлении существующего окружения задайте `OPENAI_MODEL=gpt-6-luna`, `OPENAI_PRICE_INPUT_PER_1M=0.10` и `OPENAI_PRICE_OUTPUT_PER_1M=0.50`.
 
 ### Подготовка Clerk
 

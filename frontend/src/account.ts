@@ -13,11 +13,13 @@ export const modelGroups = {
 } as const;
 
 type ModelGroup = keyof typeof modelGroups;
-const freeModels: Record<string, [string, ModelGroup, string]> = {
-  "z-ai/glm-5.3": ["GLM 5.3", "reasoning", "Противоречивые требования"],
-  "google/gemma-4-31b-it": ["Gemma 4 31B", "reasoning", "Развёрнутые описания вариантов"],
-  "nvidia/nemotron-3.5-super-vl": ["Nemotron 3.5 Super VL", "reasoning", "Длинные списки характеристик"],
-  "google/gemma-4-26b-a4b-it": ["Gemma 4 26B A4B", "main", "Сравнение по заданным критериям"],
+const routerModels: Record<string, [string, ModelGroup, string]> = {
+  "z-ai/glm-5.3:free": ["GLM 5.3", "reasoning", "Противоречивые требования"],
+  "google/gemma-4-31b-it:free": ["Gemma 4 31B", "reasoning", "Развёрнутые описания вариантов"],
+  "nvidia/nemotron-3.5-super-vl:free": ["Nemotron 3.5 Super VL", "reasoning", "Длинные списки характеристик"],
+  "google/gemma-4-26b-a4b-it:free": ["Gemma 4 26B A4B", "main", "Сравнение по заданным критериям"],
+  "qwen/qwen4-35b-a3b": ["Qwen4 35B A3B", "main", "Извлечение критериев и оценок"],
+  "z-ai/glm-5.3-flash": ["GLM 5.3 Flash", "reasoning", "Сравнение по нескольким критериям"],
 };
 
 export interface DialogModel {
@@ -33,15 +35,14 @@ export function dialogModels({ providers, openrouter }: ProviderList) {
   for (const { id, model } of providers) {
     if (id !== "openrouter") {
       options.push({
-        value: id, label: model.replace(/^gpt-/, "GPT-"), group: "main",
+        value: id, label: model === "gpt-6-luna" ? "GPT-6 Luna" : model.replace(/^gpt-/, "GPT-"), group: "main",
         hint: `${id === "openai" ? "OpenAI" : id} · Описание задачи и критериев`,
         request: { provider: id },
       });
       continue;
     }
     if (!openrouter?.configured || !Array.isArray(openrouter.models)) continue;
-    for (const [name, [label, group, hint]] of Object.entries(freeModels)) {
-      const value = `${name}:free`;
+    for (const [value, [label, group, hint]] of Object.entries(routerModels)) {
       if (openrouter.models.includes(value))
         options.push({ value, label, group, hint, request: { provider: id, model: value } });
     }

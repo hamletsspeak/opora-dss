@@ -280,7 +280,7 @@ export function v1Router(deps: AppDeps): Router {
       res.json({
         default: providers.find(p => p.is_default)?.id ?? null,
         providers: providers.map(({ id, model, configured }) => ({ id, model, configured })),
-        openrouter: { configured, models: configured ? await router.freeModels() : [] },
+        openrouter: { configured, models: configured ? await router.comparisonModels() : [] },
       });
       return;
     }

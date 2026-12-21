@@ -166,8 +166,9 @@ test('без лимитов: повторы остаются идемпотен�
   assert.equal((await api('a', '/me')).data.quota.remaining, 3);
 });
 
-test('OpenRouter Free: выбор в чате и объяснении, защита от платных моделей и подмены', async t => {
+test('OpenRouter: выбор в чате и объяснении, потолок цены и бюджет платных моделей', async t => {
   const model = 'google/gemma-4-31b-it:free';
+  const paid = 'qwen/qwen4-35b-a3b';
   const free = { id: model, architecture: { input_modalities: ['text'], output_modalities: ['text'] },
     supported_parameters: ['response_format'], pricing: { prompt: '0', completion: '0' } };
   const requests: string[] = [];
@@ -182,7 +183,9 @@ test('OpenRouter Free: выбор в чате и объяснении, защи�
       assert.equal(auth, null);
       assert.equal(url, 'https://openrouter.ai/api/v1/models');
       return Response.json({ data: [
-        free, { ...free, id: 'recursive/flint-v1.1:free' }, { ...free, id: '~z-ai/glm-latest:free' },
+        free, { ...free, id: paid, pricing: { prompt: '0.00000002', completion: '0.00000015' } },
+        { ...free, id: 'z-ai/glm-5.3-flash', pricing: { prompt: '0.000000043', completion: '0.000000184' } },
+        { ...free, id: 'recursive/flint-v1.1:free' }, { ...free, id: '~z-ai/glm-latest:free' },
         { ...free, id: 'google/gemma-4-26b-a4b-it:free', supported_parameters: ['tools'] },
         { ...free, id: 'z-ai/glm-5.3:free', pricing: { ...free.pricing, request: '1' } },
         { ...free, id: 'nvidia/nemotron-3.5-super-vl:free', architecture: { ...free.architecture, output_modalities: ['image'] } },
@@ -192,7 +195,10 @@ test('OpenRouter Free: выбор в чате и объяснении, защи�
     requests.push(body.model);
     assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(auth, 'Bearer test-free');
-    assert.deepEqual(body.provider.max_price, { prompt: 0, completion: 0, request: 0 });
+    assert.deepEqual(body.provider.max_price, body.model === paid
+      ? { prompt: 0.02, completion: 0.15, request: 0 }
+      : { prompt: 0, completion: 0, request: 0 });
+    if (body.model === paid) assert.equal(body.provider.require_parameters, true);
     if (outage) return Response.json({}, { status: 429 });
     const content = body.response_format ? '{"intent":"decision","sessionPatch":{"context":"Выбор ноутбука"}}' : 'Результаты близки.';
     return Response.json({ model: body.model, choices: [{ message: { content } }] });
@@ -201,17 +207,25 @@ test('OpenRouter Free: выбор в чате и объяснении, защи�
   s.accounts.limits = limitsFromEnv({});
   const api = await s.serve(t);
   const catalog = (await api('a', '/v1/llm/providers')).data;
-  assert.deepEqual(catalog.openrouter, { configured: true, models: [model] });
+  assert.deepEqual(catalog.openrouter, { configured: true, models: [model, paid] });
   assert.equal(catalog.default, 'openai');
   assert.ok(!JSON.stringify(catalog).includes('test-free'));
   const selection = { provider: 'openrouter', model };
   const message = 'Хочу выбрать ноутбук';
   for (const invalid of [{ model }, { provider: 'mock' }, { provider: 'openai', model },
     { ...selection, model: 'vendor/paid' }, { ...selection, model: 'missing/chat:free' },
-    { ...selection, model: 'recursive/flint-v1.1:free' }, { ...selection, model: 'openrouter/free' }]) {
+    { ...selection, model: 'recursive/flint-v1.1:free' }, { ...selection, model: 'openrouter/free' },
+    { ...selection, model: 'z-ai/glm-5.3-flash' }]) {
     assert.equal((await api('a', '/chat', { message, ...invalid })).status, 400);
   }
   assert.equal((await api('a', '/chat', { message, provider: 'openai' })).data.code, 'model_budget');
+  const paidSelection = { provider: 'openrouter', model: paid };
+  assert.equal((await api('a', '/chat', { message, ...paidSelection })).data.code, 'model_budget');
+  assert.deepEqual(requests, []);
+  Object.assign(s.accounts.limits, limitsFromEnv({ KLAR_DAILY_BUDGET: '1', KLAR_BUDGET_CURRENCY: 'USD' }));
+  const paidResponse = await api('a', '/chat', { message, ...paidSelection });
+  assert.equal(paidResponse.status, 200);
+  assert.equal(paidResponse.data.llm.model, paid);
   const response = await api('a', '/chat', { message, ...selection });
   assert.equal(response.data.llm.model, model);
   const analysis = await api('a', '/analyze', { ...comparison, ...selection });
@@ -223,7 +237,7 @@ test('OpenRouter Free: выбор в чате и объяснении, защи�
   assert.equal(failed.data.llm.error.code, 'rate_limit');
   assert.equal(failed.data.unchanged, true);
   assert.deepEqual(failed.data.session, emptySession());
-  assert.deepEqual(requests, [model, model, model]);
+  assert.deepEqual(requests, [paid, model, model, model]);
 });
 
 test('три сравнения: конкурентный последний запрос, повтор ключа, изоляция PDF, новый клиент и процесс', async t => {

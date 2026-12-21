@@ -195,8 +195,9 @@ export class Usage {
         await consume(q, this.userId, 'tokens', input + output, this.limits.userTokens);
         await consume(q, 'all', 'tokens', input + output, this.limits.totalTokens);
       }
-      if (!provider.local && provider.kind !== 'openrouter') {
-        const prices = provider.pricing;
+      const prices = provider.pricing;
+      const freeRouter = provider.kind === 'openrouter' && prices?.input_per_1m === 0 && prices.output_per_1m === 0;
+      if (!provider.local && !freeRouter) {
         if (!prices || prices.currency !== this.limits.currency || prices.input_per_1m <= 0 ||
             prices.output_per_1m <= 0 || !this.limits.dailyBudget)
           throw new HttpError(503, 'Для модели не настроен бюджет. Обратитесь к администратору.', 'model_budget');

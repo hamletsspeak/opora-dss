@@ -57,7 +57,7 @@ export function registryFromEnv(env: Env = process.env, fetchImpl?: typeof fetch
       kind: 'openai',
       title: 'OpenAI',
       baseUrl: clean(env.OPENAI_BASE_URL) ?? 'https://api.openai.com/v1',
-      model: clean(env.OPENAI_MODEL) ?? 'gpt-4o-mini',
+      model: clean(env.OPENAI_MODEL) ?? 'gpt-6-luna',
       apiKey: clean(env.OPENAI_API_KEY),
       requireKey: true,
       timeoutMs,

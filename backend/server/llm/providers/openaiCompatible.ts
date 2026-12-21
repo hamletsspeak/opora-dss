@@ -67,6 +67,9 @@ export class OpenAiCompatibleProvider implements LLMProvider {
   async complete(req: CompletionRequest): Promise<CompletionResult> {
     this.ensureConfigured();
     const t0 = Date.now();
+    const luna = this.cfg.kind === 'openai' && this.cfg.model === 'gpt-6-luna';
+    const paidRouter = this.cfg.kind === 'openrouter' && !this.cfg.model.endsWith(':free') &&
+      this.cfg.model !== 'openrouter/free';
     const { json } = await requestJson({
       provider: this.info.id,
       url: `${this.cfg.baseUrl.replace(/\/+$/, '')}/chat/completions`,
@@ -74,9 +77,17 @@ export class OpenAiCompatibleProvider implements LLMProvider {
       body: {
         model: this.cfg.model,
         messages: req.messages,
-        temperature: req.temperature ?? 0,
-        max_tokens: req.maxTokens ?? 1500,
-        ...(this.cfg.kind === 'openrouter' ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
+        ...(luna
+          ? { reasoning_effort: 'none', max_completion_tokens: req.maxTokens ?? 1500 }
+          : { temperature: req.temperature ?? 0, max_tokens: req.maxTokens ?? 1500 }),
+        ...(this.cfg.kind === 'openrouter' ? { provider: {
+          ...(paidRouter ? { require_parameters: true, sort: 'price' } : {}),
+          max_price: {
+            prompt: this.cfg.pricing?.input_per_1m ?? 0,
+            completion: this.cfg.pricing?.output_per_1m ?? 0,
+            request: 0,
+          },
+        } } : {}),
         ...(req.json ? { response_format: { type: 'json_object' } } : {}),
       },
       timeoutMs: req.timeoutMs ?? this.cfg.timeoutMs,

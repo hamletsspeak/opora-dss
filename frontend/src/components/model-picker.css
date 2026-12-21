@@ -148,6 +148,10 @@
   border-radius: 0.375rem;
   padding: 0.0625rem 0.375rem;
 }
+.model-description strong .model-paid {
+  color: var(--muted);
+  background: var(--soft);
+}
 .model-description small {
   display: block;
   margin-top: 0.15rem;

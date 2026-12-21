@@ -70,6 +70,18 @@ describe('адаптеры провайдеров (контракт)', () => {
     assert.deepEqual(r.usage, { input_tokens: 10, output_tokens: 5, total_tokens: 15 });
   });
 
+  test('GPT-6 Luna по умолчанию использует JSON без reasoning и современный лимит ответа', async () => {
+    const ff = fakeFetch(() => json({ choices: [{ message: { content: '{}' } }] }));
+    const provider = registryFromEnv({ OPENAI_API_KEY: KEY }, ff.fetch).get('openai')!;
+    await provider.complete({ messages: [{ role: 'user', content: 'Верни JSON.' }], json: true, maxTokens: 700 });
+    const body = JSON.parse(String(ff.calls[0].init.body));
+    assert.equal(body.model, 'gpt-6-luna');
+    assert.equal(body.reasoning_effort, 'none');
+    assert.equal(body.max_completion_tokens, 700);
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.equal(body.max_tokens, undefined);
+  });
+
   test('ошибки HTTP классифицируются; ключ не попадает в сообщение', async () => {
     const cases: [number, string][] = [[401, 'auth'], [403, 'auth'], [429, 'rate_limit'], [500, 'unavailable'], [503, 'unavailable'], [400, 'bad_request']];
     for (const [status, code] of cases) {

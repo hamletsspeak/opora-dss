@@ -99,7 +99,9 @@ export function ModelPicker({ models, selected, disabled, placeholder, onChange 
                   }}>
                   <span className="model-symbol"><InterfaceIcon name={icon} size={19} /></span>
                   <span className="model-description">
-                    <strong>{item.label}{item.request.provider === "openrouter" && <span>Free</span>}</strong>
+                    <strong>{item.label}{item.request.model && (
+                      item.request.model.endsWith(":free") ? <span>Free</span> : <span className="model-paid">Платная</span>
+                    )}</strong>
                     <small>{item.hint}</small>
                   </span>
                   {item.value === selected?.value && <InterfaceIcon name="check" size={18} />}
