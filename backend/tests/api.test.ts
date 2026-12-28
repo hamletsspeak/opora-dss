@@ -390,3 +390,36 @@ describe('HTTP API: защита', () => {
     }
   });
 });
+
+test('structured alternatives and both readiness gates validate the same scores', async t => {
+  const srv = await start();
+  t.after(() => srv.server.close());
+  const post = (path: string, body: unknown) => call(srv.base, 'POST', '/api/' + path, body);
+  const session = applyDemoSuppliers(emptySession());
+  session.criteria[0].input = { kind: 'percent', min: 0, max: 100, confirmed: true };
+  const alternatives = session.alternatives.slice(0, 2);
+  alternatives[0].scores.price = 0;
+  alternatives[1].scores.price = [25, 40];
+  session.alternatives = [];
+  const own = await post('alternatives', { session, alternatives });
+  assert.equal(own.status, 200);
+  assert.equal(own.json.canAnalyze, true);
+  assert.deepEqual(own.json.session.criteria[0].input, session.criteria[0].input);
+  assert.equal((await post('confirm', {session: own.json.session})).status, 200);
+  assert.equal((await post('alternatives',{session, alternatives, text:'x'})).status,400);
+  assert.equal((await post('alternatives',{session})).status,400);
+  for (const change of [
+    {price: [30, 20]}, {price: 101}, {price: undefined}, {other: 3}, {price:'3'},
+  ]) {
+    const rows = structuredClone(alternatives);
+    Object.assign(rows[0].scores, change);
+    for (const path of ['alternatives','confirm','analyze']) {
+      const result = await post(path,path==='alternatives'?{session,alternatives:rows}:{session:{...session,alternatives:rows,readyForAnalysis:true}});
+      assert.ok([400,422].includes(result.status));
+      assert.equal(result.json.details[0].path[2], 'scores');
+    }
+  }
+  assert.equal((await post('alternatives',{session,alternatives:[alternatives[0],alternatives[0]]})).status,422);
+  session.criteria[0].input.confirmed = false;
+  assert.equal((await post('alternatives',{session,alternatives})).status,400);
+});

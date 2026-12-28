@@ -3,7 +3,7 @@ import express, { type Request, type Router } from 'express';
 import { z } from 'zod';
 import { buildAuditRecord } from '../../shared/audit.js';
 import { prepareSupplierDemo } from '../../shared/demo.js';
-import { DEFAULT_MCDM_SAMPLES, DEFAULT_MCDM_SEED, isAnalysisReady, runRobustMcdmDetailed } from '../../shared/mcdm.js';
+import { DEFAULT_MCDM_SAMPLES, DEFAULT_MCDM_SEED, runRobustMcdmDetailed } from '../../shared/mcdm.js';
 import { emptySession, type SessionState } from '../../shared/types.js';
 import { runAgentTurn } from '../agent.js';
 import type { AppDeps } from '../deps.js';
@@ -14,7 +14,7 @@ import type { LlmService, ProviderSelection } from '../llm/service.js';
 import type { SavedComparison } from '../reports/archive.js';
 import { compare, sessionFor } from '../accounts/session.js';
 import { reportSection, type ReportData } from '../reports/data.js';
-import { messagesSchema, sessionSchema, withAlternatives } from './session.js';
+import { messagesSchema, sessionSchema, requireReady, withAlternatives } from './session.js';
 
 const selectionSchema = z.object({
   provider: z.string().min(1).max(32).optional(),
@@ -36,8 +36,7 @@ async function dialogSelection(llm: LlmService, body: unknown): Promise<Provider
 
 function readySession(input: unknown): SessionState {
   const session = sessionSchema.parse(input);
-  if (!isAnalysisReady(session))
-    throw new HttpError(422, 'Нужны минимум два критерия и два варианта с оценками.', 'not_ready');
+  requireReady(session);
   return { ...session, readyForAnalysis: true };
 }
 
@@ -80,8 +79,12 @@ export function legacyRouter(deps: AppDeps): Router {
   r.post('/demo', json, demo);
   r.get('/demo', demo);
   r.post('/alternatives', json, (req, res) => {
-    const b = z.object({ session: sessionSchema, text: z.string().max(200000) }).parse(req.body);
-    res.json(withAlternatives(b.session, b.text));
+    const b = z.strictObject({
+      session: sessionSchema,
+      text: z.string().max(200000).optional(),
+      alternatives: sessionSchema.shape.alternatives.optional(),
+    }).refine(v => (v.text == null) !== (v.alternatives == null)).parse(req.body);
+    res.json(withAlternatives(b.session, b.alternatives ?? b.text!));
   });
   r.post('/confirm', json, (req, res) => {
     res.json({ session: readySession(req.body?.session) });

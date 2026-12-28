@@ -8,5 +8,5 @@
     "types": ["node"],
     "typeRoots": ["../backend/node_modules/@types"]
   },
-  "include": ["contracts.ts"]
+  "include": ["contracts.ts", "form.test.ts"]
 }

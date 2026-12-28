@@ -1,12 +1,6 @@
-import type {
-  AgentLlmInfo,
-  Alternative,
-  ChatMessage,
-  Criterion,
-  SessionState,
-} from '../shared/types.js';
+import type { AgentLlmInfo, Alternative, ChatMessage, Criterion, SessionState } from '../shared/types.js';
 import { z } from 'zod';
-import { sessionSchema } from './routes/session.js';
+import { sessionSchema, parseAlternativesPaste } from './routes/session.js';
 import { prepareSupplierDemo } from '../shared/demo.js';
 import { isAnalysisReady } from '../shared/mcdm.js';
 import { parseJsonReply } from './llm/draft.js';
@@ -22,9 +16,8 @@ const SYSTEM = `Ты извлекаешь данные для многокрит
 {"intent":"decision","sessionPatch":{"context":"краткое название задачи","criteria":[{"id":"slug","name":"название","direction":"min|max","weightUncertain":true,"importance":"high|medium|low|unknown","valueHint":null}],"alternatives":[]}}
 Правила:
 - direction: цена/срок/брак/партия/стоимость → min; качество/надёжность/рейтинг → max.
-- Интервалы («450–500») → [450,500] в valueHint критерия (не в alternatives).
-- «важны, но не знаю насколько» → weightUncertain:true, importance:high.
-- НЕ выдумывай альтернативы и оценки. alternatives=[] пока пользователь не перечислил поставщиков/варианты с числами.
+- valueHint только предпочтение. Для оценки варианта используй scores, включая интервалы [lo,hi]. Пустые scores допустимы. Не придумывай названия и числа.
+- input критерия: {kind:number|money|percent|rating,unit?,currency?:RUB|USD|EUR,confirmed:boolean,min?,max?,step?,options?:[{label,value}]}. Только явные единицы и согласованные шкалы, иначе confirmed:false без границ. Категории не кодируй. Сохраняй явное направление. Только данные, без кода.
 - Вариант имеет вид {"id":"slug","name":"название","scores":{"id_критерия":число или [lo,hi]}}.
 - Сохраняй критерии и их id при уточнениях. В названиях не должно быть пояснений, инструкций или кода.`;
 
@@ -32,214 +25,233 @@ const helpResponse = z.object({ intent: z.enum(['off_topic', 'help', 'criteria',
 const guidance: Record<z.infer<typeof helpResponse>['intent'], string> = {
   off_topic: 'Я помогаю сравнивать варианты по критериям. Что вы выбираете и что для вас важно?',
   help: 'Назовите варианты и хотя бы два критерия. Я помогу собрать оценки и проверить данные перед сравнением.',
-  criteria: 'Критерии — это характеристики, по которым вы сравниваете варианты. Например, для ноутбука можно указать цену, вес и время работы от батареи.',
-  weights: 'Скажите, какие критерии важнее остальных, например «цена важнее срока». Точные веса указывать необязательно.',
-  scores: 'Укажите значения по каждому критерию для каждого варианта. Если точного числа нет, подойдёт диапазон, например 450–500.',
-  results: 'В результатах видно, как часто каждый вариант занимал первое место в расчётах. Эта доля зависит от ваших оценок и важности критериев.',
+  criteria:
+    'Критерии — это характеристики, по которым вы сравниваете варианты. Например, для ноутбука можно указать цену, вес и время работы от батареи.',
+  weights:
+    'Скажите, какие критерии важнее остальных, например «цена важнее срока». Точные веса указывать необязательно.',
+  scores:
+    'Укажите значения по каждому критерию для каждого варианта. Если точного числа нет, подойдёт диапазон, например 450–500.',
+  results:
+    'В результатах видно, как часто каждый вариант занимал первое место в расчётах. Эта доля зависит от ваших оценок и важности критериев.',
 };
 
-const label = z.string().max(160).regex(/^[^`{}\r\n;<>]*$/);
+const label = z
+  .string()
+  .max(160)
+  .regex(/^[^`{}\r\n;<>]*$/);
 const decision = z.strictObject({
   intent: z.literal('decision'),
   sessionPatch: z.strictObject({
     context: label.optional(),
-    criteria: z.array(sessionSchema.shape.criteria.element.extend({ name: label.trim().min(1) })).max(200).optional(),
-    alternatives: z.array(sessionSchema.shape.alternatives.element.extend({ name: label.trim().min(1) })).max(500).optional(),
+    criteria: z
+      .array(sessionSchema.shape.criteria.element.extend({ name: label.trim().min(1) }))
+      .max(200)
+      .optional(),
+    alternatives: z
+      .array(sessionSchema.shape.alternatives.element.extend({ name: label.trim().min(1) }))
+      .max(500)
+      .optional(),
   }),
 });
 
 function nextStep(session: SessionState) {
-  if (session.readyForAnalysis) return 'Данных достаточно. Проверьте раздел «Ваша задача», подтвердите данные и нажмите «Сравнить варианты».';
-  if (!session.criteria.length) return 'По каким критериям сравним варианты? Назовите хотя бы две важные для вас характеристики.';
+  if (session.missing.length) return 'Уточните, ' + session.missing[0] + '.';
+  const pending = session.criteria.filter((c) => c.input?.confirmed === false);
+  if (pending.some((c) => /износ/i.test(c.name)))
+    return 'Под износом вы имеете в виду процент, пробег или стоимость будущего ремонта?';
+  if (pending.some((c) => /цвет/i.test(c.name))) return 'По какой шкале вы хотите оценивать предпочтение цвета?';
+  if (pending.length) return 'В каких единицах оценивать «' + pending[0].name + '»?';
+  if (session.readyForAnalysis)
+    return 'Данных достаточно. Проверьте раздел «Ваша задача», подтвердите данные и нажмите «Сравнить варианты».';
+  if (!session.criteria.length)
+    return 'По каким критериям сравним варианты? Назовите хотя бы две важные для вас характеристики.';
   if (session.criteria.length === 1) return 'Есть один критерий. Что ещё важно учесть при сравнении?';
-  if (session.alternatives.length < 2) return 'Добавьте хотя бы два варианта и укажите значения по каждому критерию. Можно использовать диапазоны.';
+  if (session.alternatives.length < 2)
+    return 'Добавьте хотя бы два варианта и укажите значения по каждому критерию. Можно использовать диапазоны.';
   return 'Для сравнения не хватает оценок. Проверьте, что у каждого варианта есть значение по каждому критерию.';
 }
 
-function slugify(name: string, fallback: string): string {
-  const s = name
-    .toLowerCase()
-    .replace(/[^a-zа-яё0-9]+/gi, '_')
-    .replace(/^_|_$/g, '')
-    .slice(0, 40);
-  return s || fallback;
-}
+type Input = NonNullable<Criterion['input']>;
 
-function normalizeCriterion(c: Criterion, i: number): Criterion {
-  const name = c.name?.trim() || `Критерий ${i + 1}`;
-  const n = name.toLowerCase();
-  let direction = c.direction;
-  if (/брак|дефект|срок|время|парт|лот|издерж|риск|задерж|стоим/.test(n)) {
-    direction = 'min';
-  } else if (/(^|[^а-яё])цен(а|ы|е|у)?([^а-яё]|$)/.test(n) || (n.includes('цен') && !n.includes('процент'))) {
-    direction = 'min';
-  } else if (/качеств|надёж|надеж|рейтинг|удобств|сервис/.test(n)) {
-    direction = 'max';
-  }
-  const importance = c.importance || 'unknown';
-  const hasWeight = typeof c.weight === 'number';
-  // Exact weight → respect weightUncertain flag; otherwise sample from importance priors
-  const weightUncertain = hasWeight ? c.weightUncertain === true : true;
-  return {
-    id: c.id || slugify(name, `c${i + 1}`),
-    name,
-    direction: direction === 'max' ? 'max' : 'min',
-    weight: hasWeight ? c.weight : undefined,
-    weightUncertain,
-    importance,
-    valueHint: c.valueHint ?? undefined,
-  };
-}
-
-function looksFabricated(alts: Alternative[], userText: string): boolean {
-  if (!alts.length) return false;
-  // If user didn't mention any alt name fragment, treat as fabricated
-  const t = userText.toLowerCase();
-  const mentioned = alts.some((a) => {
-    const parts = a.name.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
-    return parts.some((p) => t.includes(p));
-  });
-  return !mentioned;
-}
-
-function mergeSession(
-  base: SessionState,
-  patch: Partial<SessionState> | undefined,
-  userText: string,
-): SessionState {
-  if (!patch) return base;
-
-  const criteria = (patch.criteria?.length ? patch.criteria : base.criteria).map(
-    (c, i) => normalizeCriterion(c, i),
+function inferInput(name: string, text: string, proposed?: Input): Input | undefined {
+  const wear = /износ/i.test(name);
+  const currencies = (['RUB', 'USD', 'EUR'] as const).filter((code) =>
+    ({ RUB: /₽|рубл|руб\.|RUB/i, USD: /\$|доллар|USD/i, EUR: /€|евро|EUR/i })[code].test(text),
   );
-
-  let alternatives = patch.alternatives?.length
-    ? patch.alternatives
-    : base.alternatives;
-
-  // Drop LLM-hallucinated suppliers / scores
-  if (looksFabricated(alternatives, userText) && !/демо|пример поставщик|подстав/i.test(userText)) {
-    alternatives = base.alternatives.length ? base.alternatives : [];
+  const currency = currencies.length === 1 ? currencies[0] : undefined;
+  if (wear) {
+    if (/износ[^,;.]{0,35}(%|процент)|^(в )?(процент|%)/i.test(text))
+      return { kind: 'percent', min: 0, max: 100, confirmed: true };
+    if (/километр|(?:^|\s)км(?![а-я])/i.test(text) && !/л\s*\//i.test(text))
+      return { kind: 'number', unit: 'км', confirmed: true };
+    if (/ремонт/i.test(text)) return { kind: 'money', currency, confirmed: !!currency };
+    return { kind: 'number', confirmed: false };
   }
-
-  return {
-    context:
-      (patch.context?.trim() ? patch.context : base.context) ||
-      (/поставщик|выбор\s+постав/i.test(userText) ? 'Выбор поставщика' : ''),
-    criteria,
-    alternatives,
-    missing: patch.missing ?? base.missing,
-    readyForAnalysis: false,
-    usedDemoData: false,
-  };
-}
-
-function fallbackParse(
-  userText: string,
-  session: SessionState,
-): {
-  reply: string;
-  session: SessionState;
-  offerDemo: boolean;
-  canAnalyze: boolean;
-} {
-  let next: SessionState = {
-    ...session,
-    criteria: session.criteria.map((c, i) => normalizeCriterion(c, i)),
-    alternatives: [...session.alternatives],
-  };
-  const t = userText.toLowerCase();
-
-  if (!next.context && (t.includes('поставщик') || t.includes('выбор'))) {
-    next.context = 'Выбор поставщика';
-  }
-
+  if (/цвет|категори/i.test(name) && proposed?.kind !== 'rating') return { kind: 'number', confirmed: false };
+  if (/цена|стоимост|зарплат|прибыл/i.test(name) || proposed?.kind === 'money')
+    return { kind: 'money', currency, confirmed: !!currency };
+  if (/брак/i.test(name) && /процент\s+брака|брак[^,;]{0,12}%/i.test(text))
+    return { kind: 'percent', min: 0, max: 100, confirmed: true };
+  if (/расход/i.test(name) && /л\s*\/\s*100\s*км/i.test(text))
+    return { kind: 'number', unit: 'л/100 км', confirmed: true };
+  if (/дорог|время/i.test(name) && /минут/i.test(text)) return { kind: 'number', unit: 'мин', confirmed: true };
+  if (/вес/i.test(name) && /кг|килограмм/i.test(text)) return { kind: 'number', unit: 'кг', confirmed: true };
+  if (/батаре/i.test(name) && /час/i.test(text)) return { kind: 'number', unit: 'ч', confirmed: true };
+  if (!proposed) return;
+  if (proposed.kind === 'percent' && !/%|процент/i.test(text)) return { kind: 'number', confirmed: false };
+  if (proposed.unit && !text.toLowerCase().includes(proposed.unit.toLowerCase()))
+    return { kind: 'number', confirmed: false };
+  const bounds = [proposed.min, proposed.max, proposed.step, ...(proposed.options ?? []).map((o) => o.value)];
   if (
-    next.criteria.length === 0 &&
-    (t.includes('цен') || t.includes('срок') || t.includes('брак'))
-  ) {
-    next.criteria = [
-      {
-        id: 'price',
-        name: 'Цена',
-        direction: 'min',
-        weightUncertain: true,
-        importance: 'high',
-        valueHint: /450/.test(t) ? [450, 500] : undefined,
-      },
-      {
-        id: 'lead_time',
-        name: 'Срок поставки',
-        direction: 'min',
-        weightUncertain: true,
-        importance: 'high',
-      },
-      {
-        id: 'defect_rate',
-        name: 'Процент брака',
-        direction: 'min',
-        weightUncertain: true,
-        importance: 'medium',
-      },
-      {
-        id: 'min_lot',
-        name: 'Минимальная партия',
-        direction: 'min',
-        weightUncertain: true,
-        importance: 'low',
-      },
-    ];
-  }
-
-  // Parse pasted simple alternatives: "Название: цена=.., срок=.."
-  const lineAlts = parsePastedAlternatives(userText, next.criteria);
-  if (lineAlts.length >= 2) {
-    next.alternatives = lineAlts;
-  }
-
-  const canAnalyze = isAnalysisReady(next);
-  next.readyForAnalysis = canAnalyze;
-  next.missing = [];
-  if (next.criteria.length < 2) next.missing.push('критерии');
-  if (next.alternatives.length < 2) next.missing.push('альтернативы');
-
-  const offerDemo = next.criteria.length >= 2 && next.alternatives.length < 2;
-  return { reply: nextStep(next), session: next, offerDemo, canAnalyze };
+    bounds.some((n) => n != null) &&
+    (!/шкал|балл|от .* до/i.test(text) ||
+      bounds.some((n) => n != null && !text.includes(String(n))) ||
+      proposed.options?.some((o) => !text.includes(o.label)))
+  )
+    return { kind: 'number', confirmed: false };
+  return proposed;
 }
 
-function parsePastedAlternatives(
-  text: string,
-  criteria: Criterion[],
-): Alternative[] {
-  const lines = text.split(/\n|;/).map((l) => l.trim()).filter(Boolean);
-  const alts: Alternative[] = [];
-  for (const line of lines) {
-    // "Альфа: 480, 5, 1.5, 100" or "Альфа цена 480 срок 5"
-    const m = line.match(/^([^:：—-]{2,40})\s*[:：—-]\s*(.+)$/);
-    if (!m || criteria.length === 0) continue;
-    const name = m[1].trim();
-    const nums = m[2].match(/\d+(?:[.,]\d+)?(?:\s*[–-]\s*\d+(?:[.,]\d+)?)?/g);
-    if (!nums || nums.length < Math.min(2, criteria.length)) continue;
-    const scores: Alternative['scores'] = {};
-    criteria.forEach((c, i) => {
-      if (!nums[i]) return;
-      const part = nums[i].replace(',', '.');
-      if (/[–-]/.test(part)) {
-        const [a, b] = part.split(/\s*[–-]\s*/).map(Number);
-        scores[c.id] = [a, b];
-      } else {
-        scores[c.id] = Number(part);
-      }
-    });
-    if (Object.keys(scores).length >= 2) {
-      alts.push({
-        id: slugify(name, `a${alts.length + 1}`),
-        name,
-        scores,
-      });
+function mergeSession(base: SessionState, patch: Partial<SessionState>, text: string): SessionState {
+  const criteria = [...base.criteria];
+  const alternatives = structuredClone(base.alternatives);
+  const lower = text.toLowerCase();
+  const aliases = new Map<string, string>();
+  const blocked = new Set<string>();
+  const missing: string[] = [];
+  for (const c of patch.criteria ?? []) {
+    const matches = criteria.filter((old) => old.id === c.id || old.name.toLowerCase() === c.name.toLowerCase());
+    if (matches.length > 1) {
+      blocked.add(c.id);
+      missing.push('какой критерий изменить');
+      continue;
+    }
+    const old = matches[0];
+    const input = inferInput(c.name, text, c.input);
+    if (!old) {
+      if (criteria.length < 200) criteria.push({ ...c, input, weightUncertain: c.weight == null || c.weightUncertain });
+      continue;
+    }
+    aliases.set(c.id, old.id);
+    const hasScores = alternatives.some((a) => a.scores[old.id] != null);
+    const next = { ...old };
+    if (lower.includes(c.name.toLowerCase())) next.name = c.name;
+    if (/больше|меньше|минимиз|максимиз/i.test(text)) next.direction = c.direction;
+    if (/важн|приоритет/i.test(text) && c.importance !== 'unknown') next.importance = c.importance;
+    if (c.valueHint != null) next.valueHint = c.valueHint;
+    if ((!hasScores || old.input?.confirmed === false) && !old.input?.confirmed && input?.confirmed) next.input = input;
+    if (
+      old.input?.confirmed &&
+      input?.confirmed &&
+      (input.kind !== old.input.kind || input.currency !== old.input.currency || input.unit !== old.input.unit)
+    ) {
+      blocked.add(c.id);
+      missing.push('новую шкалу для «' + old.name + '» в редакторе критериев. Старые оценки сохранены');
+    }
+    criteria[criteria.indexOf(old)] = next;
+  }
+  for (const [i, c] of criteria.entries()) {
+    if (c.input?.confirmed === false) {
+      const input = inferInput(c.name, text);
+      if (input?.confirmed) criteria[i] = { ...c, input };
     }
   }
-  return alts;
+  // Accept evidence only within the named option's portion of this turn.
+  const offered = patch.alternatives ?? [];
+  for (const a of offered) {
+    const name = a.name.toLowerCase();
+    const old = alternatives.find((row) => row.name.toLowerCase() === name);
+    const start = lower.indexOf(name);
+    if (start < 0 && !(old && alternatives.length === 1)) continue;
+    if (!old && (alternatives.some((row) => row.id === a.id) || alternatives.length >= 500)) continue;
+    const row = old ?? { id: a.id, name: a.name, scores: {} as Alternative['scores'] };
+    const end = Math.min(
+      text.length,
+      ...[...offered, ...alternatives].map((x) => lower.indexOf(x.name.toLowerCase())).filter((p) => p > start),
+    );
+    const fragment = lower
+      .slice(start < 0 ? 0 : start + name.length, end)
+      .replace(/(\d)\s+(?=\d{3}(?!\d))/g, '$1')
+      .replace(/(\d),(\d)/g, '$1.$2')
+      // Never silently convert scaled amounts such as 1.5 млн into a score of 1.5.
+      .replace(/\d+(?:[.,]\d+)?\s*(?:млн|миллион|тыс)[а-я.]*/g, '')
+      .replace(/миллион(?![а-я])/g, '1000000')
+      .replace(/л\s*\/\s*100\s*км/g, '');
+    const numbers =
+      fragment
+        .replace(/(\d)[–—-](?=\d)/g, '$1 ')
+        .match(/-?\d+(?:\.\d+)?/g)
+        ?.map(Number) ?? [];
+    for (const [key, value] of Object.entries(a.scores)) {
+      if (blocked.has(key)) continue;
+      const id = aliases.get(key) ?? key;
+      if (
+        criteria.some((c) => c.id === id) &&
+        row.scores[id] == null &&
+        [value].flat().every((n) => numbers.includes(n))
+      ) {
+        row.scores[id] = value;
+      } else if (row.scores[id] == null) {
+        missing.push('оценку варианта «' + row.name + '» в форме');
+      }
+    }
+    if (!old) alternatives.push(row);
+  }
+  return {
+    ...base,
+    context: base.context || patch.context || '',
+    criteria,
+    alternatives,
+    missing,
+    readyForAnalysis: false,
+  };
+}
+
+const rules: [RegExp, string, string, Criterion['direction']][] = [
+  [/(?:^|[^а-я])цен[ауые]|стоимост/i, 'price', 'Цена', 'min'],
+  [/износ/i, 'wear', 'Износ запчастей', 'min'],
+  [/срок/i, 'lead_time', 'Срок поставки', 'min'],
+  [/брак/i, 'defect_rate', 'Брак', 'min'],
+  [/парти[ияю]/i, 'min_lot', 'Минимальная партия', 'min'],
+  [/расход/i, 'fuel', 'Расход топлива', 'min'],
+  [/батаре|автономност/i, 'battery', 'Батарея', 'max'],
+  [/(?:^|[^а-я])вес(?![а-я])/i, 'mass', 'Вес', 'min'],
+  [/зарплат/i, 'salary', 'Зарплата', 'max'],
+  [/дорог/i, 'travel', 'Время в дороге', 'min'],
+  [/прибыл/i, 'profit', 'Прибыль', 'max'],
+  [/цвет/i, 'color', 'Цвет', 'max'],
+  [/качеств/i, 'quality', 'Качество', 'max'],
+];
+
+function fallbackParse(text: string, session: SessionState) {
+  const criteria: Criterion[] = rules
+    .filter(([pattern]) => pattern.test(text))
+    .map(([pattern, id, name, direction]) => {
+      const old = session.criteria.find((c) => pattern.test(c.name));
+      return old ?? { id, name, direction: /больше.{0,6}лучше/i.test(text) ? 'max' : direction, importance: 'unknown' };
+    });
+  const next = mergeSession(session, { context: text.slice(0, 160), criteria }, text);
+  if (!next.alternatives.length && next.criteria.length >= 2 && text.includes('\n')) {
+    const pasted = parseAlternativesPaste(text, next.criteria);
+    if (!pasted.error) next.alternatives = pasted.alternatives;
+  }
+  const names = text.match(/^(?:варианты|сравниваю|сравни)\s*:?\s+([^:\n]+)/i);
+  if (names && !next.alternatives.length) {
+    const list = names[1]
+      .split(/\s+по\s+/i)[0]
+      .split(/\s+и\s+|,\s*/)
+      .map((n) => n.trim())
+      .filter(Boolean);
+    if (
+      list.length >= 2 &&
+      list.length <= 500 &&
+      list.every((n) => n.length <= 160 && !rules.some(([pattern]) => pattern.test(n)))
+    )
+      next.alternatives = list.map((name, i) => ({ name, id: 'a' + (i + 1), scores: {} }));
+  }
+  const canAnalyze = (next.readyForAnalysis = !next.missing.length && isAnalysisReady(next));
+  const offerDemo = next.criteria.length >= 2 && next.alternatives.length < 2;
+  return { reply: nextStep(next), session: next, offerDemo, canAnalyze };
 }
 
 export interface AgentTurn {
@@ -263,14 +275,29 @@ export async function runAgentTurn(opts: {
   userText: string;
 }): Promise<AgentTurn> {
   function unchanged(reply: string, llm: AgentLlmInfo): AgentTurn {
-    return { unchanged: true, reply, llm, session: opts.session, canAnalyze: isAnalysisReady(opts.session), offerDemo: false };
+    return {
+      unchanged: true,
+      reply,
+      llm,
+      session: opts.session,
+      canAnalyze: isAnalysisReady(opts.session),
+      offerDemo: false,
+    };
   }
   const text = opts.userText.trim();
-  if (/(?:напиши|написать|реализуй|сгенерируй|write|implement|generate).{0,100}(?:\sкод(?![а-я])|скрипт|программу|(?:на |in )(?:python|питоне|java|c\+\+)|\b(?:code|script)\b)/iu.test(text))
+  if (
+    /(?:напиши|написать|реализуй|сгенерируй|write|implement|generate).{0,100}(?:\sкод(?![а-я])|скрипт|программу|(?:на |in )(?:python|питоне|java|c\+\+)|\b(?:code|script)\b)/iu.test(
+      text,
+    )
+  )
     return unchanged(guidance.off_topic, rulesInfo('Запрос вне задач Klar.'));
 
   // Fast path: explicit demo request
-  if (/^(?:(?:подставь|подставить|покажи|использовать|загрузить)\s+)?(?:демо(?:-варианты)?|готовые поставщики|пример поставщиков)[.!]?$/i.test(text)) {
+  if (
+    /^(?:(?:подставь|подставить|покажи|использовать|загрузить)\s+)?(?:демо(?:-варианты)?|готовые поставщики|пример поставщиков)[.!]?$/i.test(
+      text,
+    )
+  ) {
     return {
       ...prepareSupplierDemo(opts.session),
       offerDemo: false,
@@ -295,32 +322,29 @@ export async function runAgentTurn(opts: {
   };
 
   try {
-    const call = await opts.llm.call('chat', {
-      temperature: 0.1,
-      // OpenRouter reasoning models share the output allowance between reasoning and JSON.
-      maxTokens: opts.llm.chainFor(opts.selection ?? {})[0] === 'openrouter' ? 2400 : 700,
-      json: true,
-      messages: [
-        { role: 'system', content: SYSTEM },
-        { role: 'system', content: `Состояние: ${JSON.stringify(compact)}` },
-        ...opts.messages
-          .slice(-6)
-          // FE may already include the current user turn — avoid duplicating it
-          .filter(
-            (m, i, arr) =>
-              !(
-                i === arr.length - 1 &&
-                m.role === 'user' &&
-                m.content === opts.userText
-              ),
-          )
-          .map((m) => ({
-            role: m.role as 'user' | 'assistant',
-            content: m.content,
-          })),
-        { role: 'user', content: opts.userText },
-      ],
-    }, opts.selection);
+    const call = await opts.llm.call(
+      'chat',
+      {
+        temperature: 0.1,
+        // OpenRouter reasoning models share the output allowance between reasoning and JSON.
+        maxTokens: opts.llm.chainFor(opts.selection ?? {})[0] === 'openrouter' ? 2400 : 700,
+        json: true,
+        messages: [
+          { role: 'system', content: SYSTEM },
+          { role: 'system', content: `Состояние: ${JSON.stringify(compact)}` },
+          ...opts.messages
+            .slice(-6)
+            // FE may already include the current user turn — avoid duplicating it
+            .filter((m, i, arr) => !(i === arr.length - 1 && m.role === 'user' && m.content === opts.userText))
+            .map((m) => ({
+              role: m.role as 'user' | 'assistant',
+              content: m.content,
+            })),
+          { role: 'user', content: opts.userText },
+        ],
+      },
+      opts.selection,
+    );
 
     const llmInfo: AgentLlmInfo = {
       mode: 'llm',
@@ -337,18 +361,20 @@ export async function runAgentTurn(opts: {
     if (help.success) return unchanged(guidance[help.data.intent], llmInfo);
     const parsed = decision.safeParse(value);
     if (!parsed.success)
-      return unchanged(guidance.off_topic, rulesInfo('Ответ модели не соответствует формату задачи.',
-        { code: 'bad_response', message: 'Некорректные данные задачи.' }, call.record.provider));
+      return unchanged(
+        guidance.off_topic,
+        rulesInfo(
+          'Ответ модели не соответствует формату задачи.',
+          { code: 'bad_response', message: 'Некорректные данные задачи.' },
+          call.record.provider,
+        ),
+      );
 
     const session = mergeSession(opts.session, parsed.data.sessionPatch, opts.userText);
 
-    const pasted = parsePastedAlternatives(opts.userText, session.criteria);
-    if (pasted.length >= 2) session.alternatives = pasted;
-
-    const canAnalyze = isAnalysisReady(session);
+    const canAnalyze = !session.missing.length && isAnalysisReady(session);
     session.readyForAnalysis = canAnalyze;
-    const offerDemo =
-      session.alternatives.length < 2 && session.criteria.length >= 2;
+    const offerDemo = session.alternatives.length < 2 && session.criteria.length >= 2;
 
     return {
       reply: nextStep(session),
@@ -360,10 +386,13 @@ export async function runAgentTurn(opts: {
   } catch (e) {
     if (!(e instanceof LlmCallFailed)) throw e;
     const last = e.attempts.at(-1);
-    return unchanged('Модель не ответила. Данные задачи сохранены.', rulesInfo(
-      `LLM недоступна (${last?.provider ?? '—'}: ${ERROR_TEXT[e.last.code]}).`,
-      { code: e.last.code, message: ERROR_TEXT[e.last.code] },
-      last?.provider ?? null,
-    ));
+    return unchanged(
+      'Модель не ответила. Данные задачи сохранены.',
+      rulesInfo(
+        `LLM недоступна (${last?.provider ?? '—'}: ${ERROR_TEXT[e.last.code]}).`,
+        { code: e.last.code, message: ERROR_TEXT[e.last.code] },
+        last?.provider ?? null,
+      ),
+    );
   }
 }

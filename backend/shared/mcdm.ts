@@ -107,9 +107,45 @@ export function runRobustMcdmDetailed(
   return { analysis, run, sensitivity: sens, problem };
 }
 
+export function analysisIssue(session: SessionState) {
+  const { criteria, alternatives } = session;
+  const issue = (message: string, ...path: (string | number)[]) => ({ message, path });
+  for (const key of ['criteria', 'alternatives'] as const) {
+    const rows = session[key];
+    if (rows.length < 2) return issue('Нужны минимум два критерия и два варианта.', key);
+    const ids = new Set<string>();
+    for (const [i, row] of rows.entries()) {
+      if (!row.id.trim() || ids.has(row.id)) return issue('Укажите уникальный идентификатор.', key, i, 'id');
+      if (!row.name.trim()) return issue('Укажите название.', key, i, 'name');
+      ids.add(row.id);
+    }
+  }
+  const known = new Set(criteria.map(c => c.id));
+  for (const [j, c] of criteria.entries()) {
+    if (c.input?.confirmed === false)
+      return issue('Уточните единицу или шкалу.', 'criteria', j, 'input');
+  }
+  for (const [i, a] of alternatives.entries()) {
+    const bad = (id: string, message: string) => issue(message, 'alternatives', i, 'scores', id);
+    for (const id of Object.keys(a.scores)) if (!known.has(id)) return bad(id, 'Неизвестный критерий.');
+    for (const { id, input } of criteria) {
+      const score = a.scores[id];
+      if (Array.isArray(score) && (score.length !== 2 || score[0] > score[1]))
+        return bad(id, 'Проверьте границы диапазона.');
+      for (const n of Array.isArray(score) ? score : [score]) {
+        if (!Number.isFinite(n)) return bad(id, 'Укажите число.');
+        if ((input?.min != null && n < input.min) || (input?.max != null && n > input.max))
+          return bad(id, 'Значение вне шкалы.');
+        if (input?.options && !input.options.some(o => o.value === n)) return bad(id, 'Выберите значение шкалы.');
+        if (input?.step) {
+          const steps = (n - (input.min ?? 0)) / input.step;
+          if (Math.abs(steps - Math.round(steps)) > 1e-7) return bad(id, 'Шаг шкалы — ' + input.step);
+        }
+      }
+    }
+  }
+}
+
 export function isAnalysisReady(session: SessionState): boolean {
-  if (session.criteria.length < 2) return false;
-  if (session.alternatives.length < 2) return false;
-  const critIds = session.criteria.map((c) => c.id);
-  return session.alternatives.every((a) => critIds.every((id) => a.scores[id] != null));
+  return !analysisIssue(session);
 }

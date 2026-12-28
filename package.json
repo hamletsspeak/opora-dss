@@ -19,7 +19,7 @@
     "start:web": "npm --prefix frontend start",
     "preview": "npm --prefix frontend run preview",
     "lint": "npm --prefix frontend run lint && npm --prefix backend run lint",
-    "test": "npm run check:contracts && npm --prefix backend test",
+    "test": "npm run check:contracts && npm --prefix backend exec -- tsx --test integration/form.test.ts && npm --prefix backend test",
     "test:mcdm": "npm --prefix backend run test:mcdm",
     "test:mcdm:py": "npm --prefix backend run test:mcdm:py"
   },

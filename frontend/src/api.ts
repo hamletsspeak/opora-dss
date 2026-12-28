@@ -1,3 +1,8 @@
+import type { Issue } from "./alternativeDraft";
+export class FieldError extends Error {
+  issue: Issue;
+  constructor(issue: Issue) { super(issue.message); this.issue = issue; }
+}
 const server = (import.meta.env.VITE_API_URL ?? "").trim().replace(/\/+$/, "");
 const base = server.endsWith("/api") ? server : server + "/api";
 
@@ -153,6 +158,7 @@ export class AccountApi {
       }
       if (response.status === 429) throw new Error("Слишком много запросов. Попробуйте чуть позже.");
       const details = data?.issues ?? data?.details ?? data?.errors;
+      if (path === "/alternatives" && Array.isArray(details?.[0]?.path)) throw new FieldError(details[0]);
       throw new Error([
         typeof data?.error === "string" ? data.error : "Сервер не смог выполнить запрос. Попробуйте ещё раз.",
         details && JSON.stringify(details),

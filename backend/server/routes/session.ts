@@ -1,10 +1,43 @@
 import { z } from 'zod';
 import type { Alternative, Criterion, SessionState } from '../../shared/types.js';
-import { isAnalysisReady } from '../../shared/mcdm.js';
+import { analysisIssue } from '../../shared/mcdm.js';
 import { HttpError } from '../http/middleware.js';
 
 const score = z.union([z.number(), z.tuple([z.number(), z.number()])]);
-const id = z.string().min(1).max(128);
+const id = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((v) => !!v.trim() && !Object.hasOwn(Object.prototype, v));
+const bound = z.number().min(-1e15).max(1e15);
+const inputSchema = z
+  .strictObject({
+    kind: z.enum(['number', 'money', 'percent', 'rating']),
+    confirmed: z.boolean().optional(),
+    unit: z.string().trim().min(1).max(32).optional(),
+    currency: z.enum(['RUB', 'USD', 'EUR']).optional(),
+    min: bound.optional(),
+    max: bound.optional(),
+    step: bound.positive().optional(),
+    options: z
+      .array(z.strictObject({ label: z.string().trim().min(1).max(60), value: bound }))
+      .min(2)
+      .max(30)
+      .optional(),
+  })
+  .refine((v) => {
+    if (v.currency && v.kind !== 'money') return false;
+    if (v.confirmed !== true && [v.min, v.max, v.step, v.options].some((x) => x != null)) return false;
+    if (v.min != null && v.max != null && (v.min >= v.max || (v.step ?? 0) > v.max - v.min)) return false;
+    if (v.options)
+      return (
+        v.kind === 'rating' &&
+        new Set(v.options.map((o) => o.value)).size === v.options.length &&
+        new Set(v.options.map((o) => o.label)).size === v.options.length &&
+        v.options.every((o) => o.value >= (v.min ?? -Infinity) && o.value <= (v.max ?? Infinity))
+      );
+    return v.kind !== 'rating' || v.confirmed === false || (v.min != null && v.max != null);
+  }, 'Подтвердите шкалу и проверьте её границы.');
 
 export const sessionSchema = z.object({
   context: z.string(),
@@ -12,7 +45,8 @@ export const sessionSchema = z.object({
     .array(
       z.object({
         id,
-        name: z.string().trim().min(1),
+        name: z.string().trim().min(1).max(200),
+        input: inputSchema.optional(),
         direction: z.enum(['min', 'max']),
         importance: z.enum(['low', 'medium', 'high', 'unknown']),
         weight: z.number().optional(),
@@ -25,7 +59,7 @@ export const sessionSchema = z.object({
     .array(
       z.object({
         id,
-        name: z.string().trim().min(1),
+        name: z.string().trim().min(1).max(200),
         scores: z.record(id, score),
       }),
     )
@@ -61,14 +95,17 @@ function parseScoreToken(tok: string): number | [number, number] | null {
     const a = Number(range[1]);
     const b = Number(range[2]);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-    return a <= b ? [a, b] : [b, a];
+    return [a, b];
   }
   const n = Number(t);
   return Number.isFinite(n) ? n : null;
 }
 
 /** Parse paste lines: `Name: c1, c2, …` (criteria order). */
-function parseAlternativesPaste(text: string, criteria: Criterion[]): { alternatives: Alternative[]; error?: string } {
+export function parseAlternativesPaste(
+  text: string,
+  criteria: Criterion[],
+): { alternatives: Alternative[]; error?: string } {
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -96,8 +133,7 @@ function parseAlternativesPaste(text: string, criteria: Criterion[]): { alternat
     const name = m[1].trim();
     const parts = m[2]
       .split(/[,;|]/)
-      .map((p) => p.trim())
-      .filter(Boolean);
+      .map((p) => p.trim());
     if (parts.length !== criteria.length) {
       return {
         alternatives: [],
@@ -130,16 +166,25 @@ function parseAlternativesPaste(text: string, criteria: Criterion[]): { alternat
   return { alternatives };
 }
 
-export function withAlternatives(session: SessionState, text: string) {
-  const { alternatives, error } = parseAlternativesPaste(text, session.criteria);
+export function requireReady(session: SessionState) {
+  const issue = analysisIssue(session);
+  if (issue) throw new HttpError(422, issue.message, 'not_ready', [issue]);
+}
+
+export function withAlternatives(session: SessionState, data: string | Alternative[]) {
+  const { alternatives, error } =
+    typeof data === 'string'
+      ? parseAlternativesPaste(data, session.criteria)
+      : { alternatives: data, error: undefined };
   if (error) throw new HttpError(422, error, 'invalid_alternatives');
   const next = {
     ...session,
     alternatives,
     usedDemoData: false,
-    missing: session.missing.filter((m) => !/альтернатив|вариант/i.test(m)),
+    missing: [],
   };
-  next.readyForAnalysis = isAnalysisReady(next);
+  requireReady(next);
+  next.readyForAnalysis = true;
   return {
     session: next,
     canAnalyze: next.readyForAnalysis,

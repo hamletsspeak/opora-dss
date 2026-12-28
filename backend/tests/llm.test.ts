@@ -438,3 +438,24 @@ describe('объяснение не может менять результаты
     assert.ok(solve(clone(supplierDemo), { overrides: { iterations: 200 } }).primary.ranking.length === 4);
   });
 });
+
+test('chat keeps stable ids, explicit direction and user scores, ignores invented rows', async () => {
+  const criteria = [
+    {id:'price',name:'Цена',direction:'max' as const,importance:'high' as const},
+    {id:'fuel',name:'Расход',direction:'min' as const,importance:'medium' as const},
+  ];
+  const patch = {
+    criteria:[criteria[1], {...criteria[0],id:'cost',direction:'min'}],
+    alternatives:[
+      {id:'a',name:'Kia',scores:{cost:900000,fuel:[7,8]}},
+      {id:'b',name:'Лишний',scores:{cost:12}},
+    ],
+  };
+  const mock = new MockProvider({script:[JSON.stringify({intent:'decision',sessionPatch:patch})]});
+  const result = await runAgentTurn({llm:service([mock],'mock'), messages:[],
+    userText:'Kia, расход около 7–8 л/100 км',
+    session:{...emptySession(),criteria,alternatives:[{id:'a',name:'Kia',scores:{price:1000000}}]}});
+  assert.equal(result.session.criteria[0].id,'price');
+  assert.equal(result.session.criteria[0].direction,'max');
+  assert.deepEqual(result.session.alternatives,[{id:'a',name:'Kia',scores:{price:1000000,fuel:[7,8]}}]);
+});

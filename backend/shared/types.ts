@@ -2,7 +2,19 @@ export type Direction = 'min' | 'max';
 export type Importance = 'high' | 'medium' | 'low' | 'unknown';
 export type McdmMethodId = 'topsis' | 'wsm' | 'vikor';
 
+export interface CriterionInput {
+  kind: 'number' | 'money' | 'percent' | 'rating';
+  unit?: string;
+  currency?: 'RUB' | 'USD' | 'EUR';
+  min?: number;
+  max?: number;
+  step?: number;
+  confirmed?: boolean;
+  options?: { label: string; value: number }[];
+}
+
 export interface Criterion {
+  input?: CriterionInput;
   id: string;
   name: string;
   direction: Direction;

@@ -72,7 +72,7 @@ export function Root({ auth, sessionId }: { auth: Auth; sessionId?: string }) {
   if (access.state === "verified") {
     return (
       <AccountProvider key={access.profile.id} profile={access.profile} client={access.client} logout={access.logout}>
-        {lab ? <Lab /> : <App initialText={accountDraft} />}
+        {lab ? <Lab /> : <App local={auth === "local"} initialText={accountDraft} />}
       </AccountProvider>
     );
   }

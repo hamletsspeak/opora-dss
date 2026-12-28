@@ -546,3 +546,30 @@ dialog::backdrop {
     margin-left: 0;
   }
 }
+
+.own, .own section, .own label, .own-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .55rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.own { font-size: .9rem; gap: .875rem; }
+.own section { gap: .85rem; }
+.own label, .own-cell span { color: var(--muted); font-size: .82rem; }
+.own-cell { border-top: 1px solid var(--line); padding-top: .9rem; }
+.own-head, .own-grid { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.own-head strong { margin-right: auto; }
+.own-grid > * { flex: 1 1 8rem; min-width: 0; }
+.own input, .own select, .own button, .task-editors .alt-toggle { min-height: 44px; min-width: 0; }
+.own input, .own select {
+  width: 100%; padding: .55rem; background: var(--soft); color: var(--ink);
+  font-size: 1rem; border: 1px solid var(--line); border-radius: .75rem;
+}
+.own select { font-size: .875rem; }
+.own button:not(.btn-primary) { color: var(--accent); min-width: 44px; font-size: .84rem; }
+.own button:disabled { opacity: .48; }
+.own-action { background: var(--tint); border-radius: .85rem; padding: .5rem; }
+.own small { color: var(--warn); font-size: .825rem; }
+.own [aria-invalid=true] { border-color: var(--warn); }
+.own :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
