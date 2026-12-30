@@ -334,6 +334,13 @@ describe('HTTP API: защита', () => {
       assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
       const audit = await call(s.base,'GET','/api/audit/'+id+'/export?format=json',undefined,auth);
       assert.deepEqual(audit.json.ranking,response.json.analysis.ranking);
+      const handoff = '/api/audit/'+id+'/problem';
+      const lab = await call(s.base, 'GET', handoff, undefined, auth);
+      assert.equal(lab.status, 200);
+      assert.deepEqual(lab.json.problem.alternatives.map((a: {name:string}) => a.name), ['Альфа', 'Бета']);
+      assert.equal(lab.json.problem.uncertainty.iterations, 100);
+      assert.equal(lab.json.problem.uncertainty.seed, response.json.audit.mcdmParams.seed);
+      assert.equal((await fetch(s.base + handoff, {headers:{authorization:'Bearer bob'}})).status,404);
     } finally {
       s.server.close();
       if (path.dirname(dataDir) === tmpdir() && path.basename(dataDir).startsWith('klar-pdf-')) await rm(dataDir, {recursive:true,force:true});

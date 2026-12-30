@@ -1,9 +1,10 @@
+import { Review } from "./components/Review";
 import { OwnAlternativesForm } from "./components/OwnAlternativesForm";
 import { FieldError } from "./api";
 import {
+  addCriterion,
   mergeDraft,
   collect,
-  unit,
   type Draft,
   type Issue,
 } from "./alternativeDraft";
@@ -14,12 +15,14 @@ import {
 } from "./components/ChatMessages";
 import { Welcome } from "./components/Welcome";
 import { QuotaNotice } from "./components/Account";
+import { PromptField } from "./components/PromptField";
+import { isPromptTooLong } from "./promptLimit";
 import { ModelPicker } from "./components/ModelPicker";
 import { dialogModels, useAccount } from "./account";
 import { Modal } from "./components/Modal";
 import "./components/decision.css";
 import "./components/results.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMediaQuery } from "./useMediaQuery";
 import { useChatMotion } from "./useChatMotion";
 import type { ChatMessage, Alternative, SessionState } from "./contracts";
@@ -31,7 +34,7 @@ import {
   type FlexibleAnalysis,
 } from "./analysisCompat";
 
-type Screen = "setup" | "chat" | "results";
+import { readWorkspace, saveWorkspace, type Workspace } from "./workspace";
 
 const initialDraft: SessionState = {
   context: "",
@@ -68,19 +71,25 @@ interface AuditSummary {
 }
 
 function TipHint({ label, text }: { label: string; text: string }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
   return (
-    <span className="tip-wrap">
+    <>
       <button
         type="button"
         className="tip-btn"
         aria-label={`Подсказка: ${label}`}
+        aria-expanded={open}
+        aria-controls={id}
+        aria-describedby={open ? id : undefined}
+        onClick={() => setOpen(!open)}
       >
-        ?
+        <InterfaceIcon name="help" size={19} />
       </button>
-      <span className="tip-bubble" role="tooltip">
+      <span className="tip-bubble" id={id} hidden={!open}>
         {text}
       </span>
-    </span>
+    </>
   );
 }
 
@@ -191,26 +200,39 @@ function ComparisonHistory() {
   );
 }
 
-function SensitivityViz({ analysis }: { analysis: FlexibleAnalysis }) {
-  const leader = analysis.ranking[0];
-  const runner = analysis.ranking[1];
-  if (!leader) return null;
-  const leadPct = Math.round(leader.pBest * 100);
-  const runPct = runner ? Math.round(runner.pBest * 100) : 0;
+function scenarioChange(analysis: FlexibleAnalysis) {
+  const point = analysis.sensitivity?.critical.find(
+    (c) => c.flip_at != null && c.new_leader_names.length > 0,
+  );
+  if (!point || point.flip_at == null) return null;
+  const weight = point.label.startsWith("w(");
+  const label = point.label.replace(/^[wx]\((.*)\)$/, "$1");
+  const show = (x: number) =>
+    x.toLocaleString("ru-RU", {
+      style: weight ? "percent" : "decimal",
+      maximumSignificantDigits: 4,
+    });
+  const subject = weight
+    ? `вес критерия «${label}»`
+    : `оценка «${label.replace("; ", " · ")}»`;
+  return `Если ${subject} изменится с ${show(point.base_value)} до ${show(point.flip_at)}, лидером может стать ${point.new_leader_names.join(", ")}.`;
+}
+
+function SensitivityViz({
+  analysis,
+  auditId,
+}: {
+  analysis: FlexibleAnalysis;
+  auditId?: string;
+}) {
   return (
-    <div className="sens-viz sheet" aria-label="Устойчивость лидера">
-      <div className="sens-meter" aria-hidden>
-        <i className="sens-fill" style={{ width: `${leadPct}%` }} />
-      </div>
-      <p className="sens-caption caption">
-        {`${leader.name} занимает первое место в ${leadPct}% симуляций.${runner ? ` ${runner.name} — в ${runPct}%.` : ""}`}
-      </p>
-      {analysis.sensitivity?.critical?.length ? (
+    <div className="sens-viz sheet">
+      {analysis.sensitivity?.critical.length ? (
         <details className="sensitivity-details">
           <summary>
             Границы смены лидера ({analysis.sensitivity.critical.length})
           </summary>
-          <ul className="caption">
+          <ul>
             {analysis.sensitivity.critical.map((c, i) => (
               <li key={i}>
                 <strong>{c.label}</strong>
@@ -229,7 +251,18 @@ function SensitivityViz({ analysis }: { analysis: FlexibleAnalysis }) {
           рассчитаны.
         </p>
       )}
-      <a href="/lab#sensitivity">Открыть анализ устойчивости в лаборатории →</a>
+      {analysis.sensitivityNote && (
+        <details className="sensitivity-details">
+          <summary>Подробности расчёта</summary>
+          <p className="footnote body">{analysis.sensitivityNote}</p>
+        </details>
+      )}
+      {auditId && (
+        <a href={`/lab?audit=${encodeURIComponent(auditId)}#sensitivity`}>
+          Проверить устойчивость в Лаборатории{" "}
+          <InterfaceIcon name="arrow" size={16} />
+        </a>
+      )}
     </div>
   );
 }
@@ -294,57 +327,168 @@ export default function App({
   } = account;
   const exhausted = quota.remaining === 0;
   const models = dialogModels(account);
-  const [modelId, setModelId] = useState("");
+  const owner = account.profile.id;
+  const [saved] = useState(() => (initialText ? null : readWorkspace(owner)));
+  const [modelId, setModelId] = useState(saved?.modelId ?? "");
   if (!modelId && models.length) setModelId(models[0].value);
   const model = models.find((option) => option.value === modelId);
   const lostModel = !!modelId && !model;
   const canChat = !exhausted && !checkingProviders && (local || !!model);
-  const [screen, setScreen] = useState<Screen>("setup");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [session, setSession] = useState<SessionState>(initialDraft);
-  const [draft, setDraft] = useState(initialText);
+  const [criteriaOpen, setCriteriaOpen] = useState(saved?.criteriaOpen ?? false);
+  const [activeRowId, setActiveRowId] = useState(saved?.activeRowId);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [screen, setScreen] = useState<Workspace["screen"]>(
+    saved?.screen ?? "setup",
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>(
+    saved?.messages ?? [],
+  );
+  const [session, setSession] = useState<SessionState>(
+    saved?.session ?? initialDraft,
+  );
+  const [draft, setDraft] = useState(saved?.draft ?? initialText);
+  const [cleared, setCleared] = useState("");
   const [formError, setFormError] = useState("");
   const [reviewError, setReviewError] = useState("");
   const [activity, setActivity] = useState<Activity | null>(null);
   const busy = activity !== null;
-  const [offerDemo, setOfferDemo] = useState(false);
-  const [canAnalyze, setCanAnalyze] = useState(false);
-  const [analysis, setAnalysis] = useState<FlexibleAnalysis | null>(null);
-  const [explanation, setExplanation] = useState("");
-  const [explanationMeta, setExplanationMeta] = useState<{
-    source: "llm" | "deterministic";
-    provider_notice?: string;
-    rejected?: { reason: string } | null;
-  } | null>(null);
-  const [lastAudit, setLastAudit] = useState<{
-    id: string;
-    failed: boolean;
-  } | null>(null);
-  const [sessionConfirmed, setSessionConfirmed] = useState(false);
+  const [offerDemo, setOfferDemo] = useState(saved?.offerDemo ?? false);
+  const [canAnalyze, setCanAnalyze] = useState(saved?.canAnalyze ?? false);
+  const [analysis, setAnalysis] = useState<FlexibleAnalysis | null>(
+    saved?.analysis ?? null,
+  );
+  const [explanation, setExplanation] = useState(saved?.explanation ?? "");
+  const [explanationMeta, setExplanationMeta] = useState<
+    Workspace["explanationMeta"]
+  >(saved?.explanationMeta ?? null);
+  const [lastAudit, setLastAudit] = useState<Workspace["lastAudit"]>(
+    saved?.lastAudit ?? null,
+  );
+  const [sessionConfirmed, setSessionConfirmed] = useState(
+    saved?.sessionConfirmed ?? false,
+  );
   const reviewBlocked =
     busy || exhausted || (sessionConfirmed && (checkingProviders || lostModel));
-  const [own, setOwn] = useState(() => mergeDraft(initialDraft));
-  const [dirty, setDirty] = useState(false);
+  const [own, setOwn] = useState(() => saved?.own ?? mergeDraft(initialDraft));
+  const [dirty, setDirty] = useState(saved?.dirty ?? false);
+  const [editBase, setEditBase] = useState(saved?.editBase ?? null);
   const [issue, setIssue] = useState<Issue>();
   const discard = () =>
     !dirty || window.confirm("Сбросить несохранённый черновик?");
   const [altError, setAltError] = useState("");
-  const [altOpen, setAltOpen] = useState(false);
-  const [modal, setModal] = useState<"help" | "history" | null>(null);
-  const [taskOpen, setTaskOpen] = useState(false);
+  const [altOpen, setAltOpen] = useState(saved?.altOpen ?? false);
+  const [modal, setModal] = useState<"help" | "history" | "discard" | null>(
+    null,
+  );
+  const [taskOpen, setTaskOpen] = useState(saved?.taskOpen ?? false);
   const wide = useMediaQuery(WIDE_QUERY);
   const finePointer = useMediaQuery(FINE_POINTER_QUERY);
   const messagesRef = useRef<HTMLDivElement>(null);
   useChatMotion(messagesRef, messages.length);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasUserMessage = messages.some((m) => m.role === "user");
+  const saveNotice = saveFailed && (
+    <p role="alert" className="form-error">
+      Не удалось сохранить задачу в этой вкладке. Не обновляйте страницу до
+      завершения сравнения.
+    </p>
+  );
+  useEffect(() => {
+    // Keep the last complete state while a request is in flight.
+    if (busy) return;
+    const save = () => {
+      const ok = saveWorkspace(owner, {
+        screen,
+        messages,
+        session,
+        draft,
+        own,
+        offerDemo,
+        canAnalyze,
+        sessionConfirmed,
+        taskOpen,
+        altOpen,
+        editBase,
+        activeRowId,
+        criteriaOpen,
+        modelId,
+        dirty,
+        analysis,
+        explanation,
+        explanationMeta,
+        lastAudit,
+      });
+      setSaveFailed(!ok);
+    };
+    const timer = window.setTimeout(save, draft || dirty ? 120 : 0);
+    window.addEventListener("pagehide", save);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", save);
+    };
+  }, [
+    busy,
+    owner,
+    screen,
+    messages,
+    session,
+    draft,
+    own,
+    offerDemo,
+    canAnalyze,
+    sessionConfirmed,
+    taskOpen,
+    altOpen,
+    editBase,
+    activeRowId,
+    criteriaOpen,
+    modelId,
+    dirty,
+    analysis,
+    explanation,
+    explanationMeta,
+    lastAudit,
+  ]);
   const showDemoChip =
-    !session.usedDemoData &&
-    (offerDemo || session.criteria.length >= 2) &&
-    !canAnalyze;
-  const showSessionMeta =
-    session.criteria.length > 0 || session.alternatives.length > 0;
+    offerDemo && !dirty && !session.usedDemoData && !canAnalyze;
   const showAltHelper = altOpen || !canAnalyze;
+  const needsCriteria = own.criteria.length < 2 || !!own.pendingDirections?.length ||
+    own.criteria.some(c=>!c.name.trim() || c.input?.confirmed === false);
+  function editData() {
+    setEditBase({ session, screen: screen === "results" ? "results" : "chat" });
+    setScreen("chat");
+    setTaskOpen(true);
+    setAltOpen(true);
+    requestAnimationFrame(() => {
+      document.querySelector(".task-panel")?.scrollTo({ top: 0 });
+      document
+        .querySelector<HTMLElement>(".own-switch select")
+        ?.focus({ preventScroll: true });
+    });
+  }
+
+  function cancelEdit() {
+    if (!editBase || busy) return;
+    setSession(editBase.session);
+    setOwn(mergeDraft(editBase.session));
+    setCanAnalyze(true);
+    setDirty(false);
+    setIssue(undefined);
+    setAltError("");
+    setFormError("");
+    setAltOpen(false);
+    setCriteriaOpen(false);
+    setEditBase(null);
+    setScreen(editBase.screen);
+    requestAnimationFrame(() => {
+      document.querySelector(".task-panel")?.scrollTo({ top: 0 });
+      document
+        .querySelector<HTMLElement>(
+          ".results-actions .btn-primary, .review-heading button",
+        )
+        ?.focus({ preventScroll: true });
+    });
+  }
 
   useEffect(() => {
     if (screen !== "chat" || (!wide && taskOpen)) return;
@@ -369,7 +513,7 @@ export default function App({
 
   useEffect(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    if (!el || screen !== "chat") return;
     const scale =
       parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
     el.style.height = "auto";
@@ -377,15 +521,15 @@ export default function App({
   }, [draft, screen]);
 
   function invalidateResults() {
+    setEditBase(null);
     setReviewError("");
     setAnalysis(null);
     setExplanation("");
     setLastAudit(null);
   }
 
-  function changeOwn(next: Draft) {
-    invalidateResults();
-    setSessionConfirmed(false);
+  function changeOwn(next: Draft, context = session.context) {
+    // Keep the last confirmed analysis available for cancellation until a successful submission.
     setCanAnalyze(false);
     setDirty(true);
     setOwn(next);
@@ -393,6 +537,7 @@ export default function App({
     setAltError("");
     setSession({
       ...session,
+      context,
       criteria: next.criteria,
       alternatives: [],
       readyForAnalysis: false,
@@ -401,6 +546,7 @@ export default function App({
   }
 
   async function applyOwnAlternatives(alternatives: Alternative[]) {
+    if (editBase && !dirty) return cancelEdit();
     setIssue(undefined);
     setAltError("");
     setActivity("alternatives");
@@ -410,7 +556,11 @@ export default function App({
         canAnalyze: boolean;
         reply: string;
       }>("/alternatives", {
-        session: { ...session, alternatives: [] },
+        session: {
+          ...session,
+          context: session.context.trim(),
+          alternatives: [],
+        },
         alternatives,
       });
       if (
@@ -431,6 +581,7 @@ export default function App({
       setOfferDemo(false);
       setSessionConfirmed(false);
       setAltOpen(false);
+      setCriteriaOpen(false);
       setMessages((m) => [...m, { role: "assistant", content: result.reply }]);
     } catch (e) {
       if (e instanceof FieldError) setIssue(e.issue);
@@ -464,12 +615,13 @@ export default function App({
     if (dirty && /демо|новая задача/i.test(trimmed) && !discard()) return;
     if (
       dirty &&
-      own.criteria.some(
-        (c) =>
-          !c.name.trim() ||
-          (c.input?.confirmed === false &&
-            (c.input.min != null || c.input.max != null)),
-      )
+      (own.pendingDirections?.length ||
+        own.criteria.some(
+          (c) =>
+            !c.name.trim() ||
+            (c.input?.confirmed === false &&
+              (c.input.min != null || c.input.max != null)),
+        ))
     ) {
       setFormError("Завершите настройку критериев во вкладке «Ваша задача».");
       return;
@@ -534,6 +686,7 @@ export default function App({
         setOfferDemo(data.offerDemo);
         setCanAnalyze(data.canAnalyze && !preserve);
         setAltOpen(false);
+        setCriteriaOpen(false);
         setSessionConfirmed(false);
       }
       setMessages([
@@ -587,6 +740,7 @@ export default function App({
       setCanAnalyze(data.canAnalyze && !keep);
       setOfferDemo(false);
       setAltOpen(false);
+      setCriteriaOpen(false);
       setSessionConfirmed(false);
       setMessages((m) => [...m, { role: "assistant", content: data.reply }]);
     } catch (e) {
@@ -604,7 +758,7 @@ export default function App({
   }
 
   async function analyze() {
-    if (!sessionConfirmed || reviewBlocked) return;
+    if (!sessionConfirmed || reviewBlocked || analysis) return;
     setReviewError("");
     setActivity("analysis");
     try {
@@ -644,9 +798,12 @@ export default function App({
   }
 
   function resetAll() {
+    setCleared("");
     setFormError("");
     setReviewError("");
     setMessages([]);
+    setEditBase(null);
+    setActiveRowId(undefined);
     setSession(initialDraft);
     setAnalysis(null);
     setExplanation("");
@@ -658,6 +815,7 @@ export default function App({
     setIssue(undefined);
     setAltError("");
     setAltOpen(false);
+    setCriteriaOpen(false);
     setOfferDemo(false);
     setDraft("");
     setActivity(null);
@@ -666,44 +824,75 @@ export default function App({
     setScreen("setup");
   }
 
-  const popup = modal && (
-    <Modal
-      title={modal === "history" ? "История сравнений" : "Как это работает"}
-      onDismiss={() => setModal(null)}
-    >
-      {modal === "history" ? (
-        <ComparisonHistory />
-      ) : (
-        <>
-          <ol className="guide">
-            {STEPS.map((step, i) => (
-              <li key={step.title}>
-                <span>{i + 1}</span>
-                <div>
-                  <h3>{step.title}</h3>
-                  <p className="muted">{step.body}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
+  function startFresh() {
+    resetAll();
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  const popup =
+    modal === "discard" ? (
+      <Modal title="Начать новую задачу?" onDismiss={() => setModal(null)}>
+        <p className="muted">
+          Текущий черновик будет удалён. Готовые сравнения останутся в истории.
+        </p>
+        <div className="account-actions">
           <button
             type="button"
-            className="btn-primary"
+            className="btn-secondary"
             onClick={() => setModal(null)}
           >
-            Понятно
+            Оставить черновик
           </button>
-        </>
-      )}
-    </Modal>
-  );
+          <button
+            type="button"
+            className="btn-primary discard-draft"
+            onClick={startFresh}
+          >
+            Удалить и начать
+          </button>
+        </div>
+      </Modal>
+    ) : (
+      modal && (
+        <Modal
+          title={modal === "history" ? "История сравнений" : "Как это работает"}
+          onDismiss={() => setModal(null)}
+        >
+          {modal === "history" ? (
+            <ComparisonHistory />
+          ) : (
+            <>
+              <ol className="guide">
+                {STEPS.map((step, i) => (
+                  <li key={step.title}>
+                    <span>{i + 1}</span>
+                    <div>
+                      <h3>{step.title}</h3>
+                      <p className="muted">{step.body}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setModal(null)}
+              >
+                Понятно
+              </button>
+            </>
+          )}
+        </Modal>
+      )
+    );
 
+  const hasResults = analysis !== null && !editBase;
   const shellProps = {
     stage: screen,
     onNew: () => {
-      if (!discard()) return;
-      resetAll();
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      if (dirty || draft.trim() || (hasUserMessage && !analysis))
+        setModal("discard");
+      else startFresh();
     },
     onChat: () => {
       setTaskOpen(false);
@@ -711,7 +900,7 @@ export default function App({
       else textareaRef.current?.focus();
     },
     onResults: () => setScreen("results"),
-    hasResults: analysis !== null,
+    hasResults,
     onHelp: () => setModal("help"),
     onHistory: () => setModal("history"),
     busy,
@@ -721,7 +910,15 @@ export default function App({
     const contextLabel =
       session.context?.trim() ||
       (session.usedDemoData ? "Выбор поставщика" : "Ваш выбор");
-    const leader = analysis.ranking[0];
+    const [leader, runner] = analysis.ranking;
+    const change = scenarioChange(analysis);
+    const percentage = (value: number) =>
+      value.toLocaleString("ru-RU", {
+        style: "percent",
+        maximumFractionDigits:
+          value > 0 && (value < 0.001 || value > 0.999) ? 3 : 2,
+      });
+    const tied = runner && runner.winRate === leader.winRate;
 
     return (
       <ProductShell {...shellProps}>
@@ -741,40 +938,49 @@ export default function App({
                 >
                   <InterfaceIcon name="back" size={17} /> К диалогу
                 </button>
-                {lastAudit && (
-                  <ReportActions id={lastAudit.id} failed={lastAudit.failed} />
-                )}
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={editData}
+                >
+                  <InterfaceIcon name="edit" size={17} /> Изменить данные
+                </button>
               </div>
             </div>
 
             <QuotaNotice />
-            <div className="result-metrics">
-              <div className="result-leader">
-                <span className="result-leader-icon">
-                  <InterfaceIcon name="check" size={24} />
-                </span>
-                <div>
-                  <p className="caption">Лидер сравнения</p>
-                  <h2>{leader?.name ?? "—"}</h2>
-                </div>
-                <span className="leader-percent">
-                  {((leader?.winRate ?? 0) * 100).toFixed(0)}%
-                  <small>побед в симуляциях</small>
-                </span>
-              </div>
-              <div className="result-stat">
-                <span>Варианты</span>
-                <strong>{analysis.ranking.length}</strong>
-              </div>
-              <div className="result-stat">
-                <span>Критерии</span>
-                <strong>{session.criteria.length}</strong>
-              </div>
-              <div className="result-stat">
-                <span>Симуляции</span>
-                <strong>{analysis.samples.toLocaleString("ru-RU")}</strong>
-              </div>
-            </div>
+            {saveNotice}
+            <section className="result-leader">
+              <h2>
+                {tied ? (
+                  "Первые варианты идут вровень"
+                ) : (
+                  <>
+                    Чаще всего побеждает <strong>{leader.name}</strong>
+                  </>
+                )}
+              </h2>
+              <p>
+                {tied ? leader.name + " занимает" : "Занимает"} первое место в{" "}
+                <b>{percentage(leader.winRate)}</b> сценариев
+                {runner && (
+                  <>
+                    , {runner.name} — в <b>{percentage(runner.winRate)}</b>
+                  </>
+                )}
+                .
+              </p>
+              {change && (
+                <p className="result-change">
+                  <InterfaceIcon name="sliders" size={18} />
+                  <span>{change}</span>
+                </p>
+              )}
+              <p className="caption">
+                Симуляций — {analysis.samples.toLocaleString("ru-RU")}. Доля
+                побед в расчёте не гарантирует успех в реальности.
+              </p>
+            </section>
             <div className="results-grid">
               <section className="results-col" aria-label="Рейтинг вариантов">
                 <p className="section-label caption">
@@ -798,7 +1004,7 @@ export default function App({
                             {r.name}
                           </span>
                           <span className="rank-pct caption">
-                            {(r.winRate * 100).toFixed(0)}%
+                            {percentage(r.winRate)}
                           </span>
                         </div>
                         <div
@@ -812,7 +1018,10 @@ export default function App({
                           />
                         </div>
                         <div className="rank-meta caption">
-                          Среднее место · {r.meanRank.toFixed(1)}
+                          Среднее место ·{" "}
+                          {r.meanRank.toLocaleString("ru-RU", {
+                            maximumFractionDigits: 1,
+                          })}
                         </div>
                       </div>
                     </li>
@@ -846,15 +1055,20 @@ export default function App({
                 className="results-col"
                 aria-label="Устойчивость и пояснения"
               >
-                <p className="section-label caption">Чувствительность</p>
-                <div>
-                  <SensitivityViz analysis={analysis} />
-                </div>
-                {analysis.sensitivityNote && (
-                  <p className="footnote body">{analysis.sensitivityNote}</p>
-                )}
-
+                <p className="section-label caption">
+                  Что может изменить результат
+                </p>
+                <SensitivityViz analysis={analysis} auditId={lastAudit?.id} />
                 <MethodCompare analysis={analysis} />
+                {lastAudit && (
+                  <details className="export-options" open={lastAudit.failed}>
+                    <summary>Скачать отчёт</summary>
+                    <ReportActions
+                      id={lastAudit.id}
+                      failed={lastAudit.failed}
+                    />
+                  </details>
+                )}
               </section>
             </div>
           </div>
@@ -876,35 +1090,7 @@ export default function App({
     })
     .join(", ");
 
-  const metaChips = (
-    <>
-      {(session.context?.trim() ||
-        (session.criteria.length > 0 ? "Ваш выбор" : "")) && (
-        <span className="meta-context">
-          {session.context?.trim() || "Ваш выбор"}
-        </span>
-      )}
-      {!canAnalyze &&
-        session.criteria.map((c) => (
-          <span key={c.id}>
-            {c.name}
-            {c.importance === "high" ? " ★" : ""}
-            {c.weightUncertain ? " ±" : ""}
-            {Array.isArray(c.valueHint)
-              ? ` ${c.valueHint[0]}–${c.valueHint[1]}`
-              : ""}
-          </span>
-        ))}
-      {!showAltHelper &&
-        session.alternatives.map((a) => (
-          <span key={a.id} className="meta-alt">
-            {a.name}
-          </span>
-        ))}
-    </>
-  );
-
-  const clarifyNote = session.missing.length > 0 && !canAnalyze && (
+  const clarifyNote = !altOpen && session.missing.length > 0 && !canAnalyze && (
     <p className="clarify" role="status">
       Уточните в диалоге {missingFriendly}.
     </p>
@@ -915,7 +1101,13 @@ export default function App({
       {showAltHelper ? (
         <>
           <OwnAlternativesForm
+            editing={criteriaOpen}
+            setEditing={setCriteriaOpen}
             draft={own}
+            activeRowId={activeRowId}
+            onSelectRow={setActiveRowId}
+            context={session.context}
+            unchangedResult={editBase?.screen === "results" && !dirty}
             onChange={changeOwn}
             onApply={applyOwnAlternatives}
             serverIssue={issue}
@@ -925,37 +1117,14 @@ export default function App({
               {altError}
             </p>
           )}
-          {offerDemo && !session.usedDemoData && (
+          {showDemoChip && wide && (
             <button type="button" className="alt-toggle" onClick={loadDemo}>
-              Подставить демо-варианты
+              <InterfaceIcon name="play" size={16}/> Демо поставщиков
             </button>
           )}
         </>
       ) : (
-        <div className="session-review sheet">
-          <p className="body">Проверьте данные</p>
-          {session.criteria.map((c) => (
-            <p className="caption" key={c.id}>
-              {c.name} {unit(c)} · {c.direction === "min" ? "меньше" : "больше"}{" "}
-              лучше ·{" "}
-              {
-                {
-                  high: "высокая важность",
-                  medium: "средняя важность",
-                  low: "низкая важность",
-                  unknown: "важность не задана",
-                }[c.importance]
-              }
-            </p>
-          ))}
-          <button
-            type="button"
-            className="alt-toggle"
-            onClick={() => setAltOpen(true)}
-          >
-            Изменить критерии и варианты
-          </button>
-        </div>
+        <Review session={session} edit={editData} />
       )}
     </>
   );
@@ -969,25 +1138,45 @@ export default function App({
     </div>
   );
 
+  const modelPicker = (
+    <ModelPicker
+      models={models}
+      selected={model}
+      disabled={busy || checkingProviders || !models.length}
+      placeholder={
+        checkingProviders
+          ? "Проверяем…"
+          : lostModel
+            ? "Выберите другую модель"
+            : "Нет доступных моделей"
+      }
+      onChange={(value) => {
+        setModelId(value);
+        setFormError("");
+      }}
+    />
+  );
+  const promptTooLong = isPromptTooLong(draft);
   const composer = (
     <form
       className="composer"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!draft.trim()) {
+        if (!draft.trim() || promptTooLong) {
           textareaRef.current?.focus();
           return;
         }
         void send(draft);
       }}
     >
-      <textarea
+      <PromptField
         ref={textareaRef}
         value={draft}
-        maxLength={8000}
+        showExamples={!hasUserMessage}
         readOnly={activity === "chat"}
         onChange={(e) => {
           setDraft(e.target.value);
+          setCleared("");
           setFormError("");
         }}
         placeholder={
@@ -1010,22 +1199,7 @@ export default function App({
       {local ? (
         <span className="caption">Локальный разбор по правилам</span>
       ) : (
-        <ModelPicker
-          models={models}
-          selected={model}
-          disabled={busy || checkingProviders || !models.length}
-          placeholder={
-            checkingProviders
-              ? "Проверяем…"
-              : lostModel
-                ? "Выберите другую модель"
-                : "Нет доступных моделей"
-          }
-          onChange={(value) => {
-            setModelId(value);
-            setFormError("");
-          }}
-        />
+        !hasUserMessage && modelPicker
       )}
       {!hasUserMessage &&
         (draft && canChat ? (
@@ -1033,11 +1207,24 @@ export default function App({
             className="demo-button"
             type="button"
             onClick={() => {
+              setCleared(draft);
               setDraft("");
               textareaRef.current?.focus();
             }}
           >
             <InterfaceIcon name="close" size={18} /> Очистить
+          </button>
+        ) : cleared ? (
+          <button
+            className="demo-button"
+            type="button"
+            onClick={() => {
+              setDraft(cleared);
+              setCleared("");
+              textareaRef.current?.focus();
+            }}
+          >
+            <InterfaceIcon name="back" size={18} /> Вернуть текст
           </button>
         ) : (
           <button
@@ -1046,14 +1233,14 @@ export default function App({
             onClick={loadDemo}
             disabled={busy || exhausted}
           >
-            <InterfaceIcon name="play" size={18} /> Загрузить пример
+            <InterfaceIcon name="play" size={18} /> Демо поставщиков
           </button>
         ))}
       <button
         className="btn-primary send"
         data-sending={activity === "chat"}
         type="submit"
-        disabled={busy || !canChat || !draft.trim()}
+        disabled={busy || !canChat || !draft.trim() || promptTooLong}
         aria-label={hasUserMessage ? "Отправить" : "Начать диалог"}
         title="Отправить (Enter)"
       >
@@ -1107,27 +1294,43 @@ export default function App({
     return (
       <ProductShell {...shellProps}>
         <Welcome
+          draft={draft}
           busy={busy}
           onExample={(value) => {
+            setCleared("");
             setDraft(value);
             setFormError("");
             textareaRef.current?.focus();
           }}
         >
           {composer}
+          {saveNotice}
           <QuotaNotice />
           {chatNotice}
           <button
             type="button"
             className="alt-toggle"
-            disabled={busy || exhausted}
+            disabled={busy || exhausted || promptTooLong}
             onClick={() => {
               setMessages([
                 { role: "user", content: draft.trim() || "Заполнить вручную" },
               ]);
+              const manual = addCriterion(mergeDraft(initialDraft));
+              setAltOpen(true);
+              setOwn(manual);
+              requestAnimationFrame(() =>
+                document
+                  .querySelector<HTMLElement>(".own > label input")
+                  ?.focus({ preventScroll: true }),
+              );
+              setDirty(true);
               setSession({
                 ...initialDraft,
-                context: draft.trim().slice(0, 160),
+                criteria: manual.criteria,
+                context:
+                  draft.trim().length > 160
+                    ? draft.trim().slice(0, 159).trimEnd() + "…"
+                    : draft.trim(),
               });
               setDraft("");
               setFormError("");
@@ -1145,7 +1348,13 @@ export default function App({
 
   return (
     <ProductShell {...shellProps}>
-      <main className={"chat-page" + (taskOpen ? " is-task-open" : "")}>
+      <main
+        className={
+          "chat-page" +
+          (taskOpen ? " is-task-open" : "") +
+          (!showAltHelper || altOpen ? " reviewing" : "")
+        }
+      >
         <div
           className="mobile-workspace-tabs"
           role="group"
@@ -1163,44 +1372,51 @@ export default function App({
             aria-pressed={taskOpen}
             onClick={() => setTaskOpen(true)}
           >
-            Ваша задача{" "}
-            <span>
-              {session.criteria.length +
-                (showAltHelper && session.criteria.length >= 2
-                  ? own.rows.length
-                  : session.alternatives.length)}
-            </span>
+            Ваша задача
           </button>
         </div>
         <section className="conversation-panel" aria-label="Диалог">
-          <h1 className="chat-title">Диалог с Klar</h1>
+          <div className="conversation-head">
+            <h1 className="chat-title">Диалог с Klar</h1>
+            {!local && modelPicker}
+          </div>
           {messageLog}
+          {!taskOpen && !wide && saveNotice}
           <footer className="composer-dock">
             <div className="quick-row">
-              {showDemoChip && (!wide || !offerDemo) && (
+              {showDemoChip && !wide && (
                 <button type="button" disabled={busy} onClick={loadDemo}>
-                  <InterfaceIcon name="play" size={16} /> Демо-варианты
+                  <InterfaceIcon name="play" size={16} /> Демо поставщиков
                 </button>
               )}
-              {session.criteria.length >= 2 && !canAnalyze && !wide && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setAltOpen(true);
-                    setTaskOpen(true);
-                  }}
-                >
-                  <InterfaceIcon name="plus" size={16} /> Свои варианты
+              {session.criteria.length >= 2 &&
+                !canAnalyze &&
+                !altOpen &&
+                !wide && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className={showDemoChip ? undefined : "review-shortcut"}
+                    onClick={() => {
+                      setTaskOpen(true);
+                    }}
+                  >
+                    {needsCriteria ? "Настроить критерии" : "Заполнить варианты"} <InterfaceIcon name="arrow" size={16} />
+                  </button>
+                )}
+              {hasResults ? (
+                <button type="button" className="review-shortcut" onClick={shellProps.onResults}>
+                  К результату <InterfaceIcon name="arrow" size={16} />
                 </button>
-              )}
-              {canAnalyze && !wide && (
+              ) : (canAnalyze || altOpen) && !wide && (
                 <button
                   type="button"
                   className="review-shortcut"
                   onClick={() => setTaskOpen(true)}
                 >
-                  Перейти к проверке данных{" "}
+                  {altOpen
+                    ? "Продолжить редактирование"
+                    : "Перейти к проверке данных"}{" "}
                   <InterfaceIcon name="arrow" size={16} />
                 </button>
               )}
@@ -1218,72 +1434,51 @@ export default function App({
         <aside className="task-panel" aria-label="Данные выбора">
           <div className="panel-heading">
             <h2>
-              <InterfaceIcon name="layers" /> Ваша задача
+              <InterfaceIcon name="layers" />{" "}
+              {showAltHelper && !wide ? "Данные сравнения" : "Ваша задача"}
             </h2>
-            <span className="draft-badge">
-              {sessionConfirmed ? "Подтверждено" : "Черновик"}
-            </span>
+            {editBase ? (
+              <button
+                type="button"
+                className="cancel-edit"
+                disabled={busy}
+                onClick={cancelEdit}
+              >
+                {dirty
+                  ? "Отменить изменения"
+                  : editBase.screen === "results"
+                    ? "К результату"
+                    : "К проверке"}
+              </button>
+            ) : (
+              <span className="draft-badge">
+                {altOpen
+                  ? "Редактирование"
+                  : sessionConfirmed
+                    ? "Подтверждено"
+                    : "Черновик"}
+              </span>
+            )}
           </div>
-          {showSessionMeta ? (
+          {saveNotice}
+          {!showAltHelper ? (
             <section className="task-overview sheet">
               <div className="task-counters">
                 <span>
-                  Варианты{" "}
-                  <strong>
-                    {showAltHelper
-                      ? own.rows.length
-                      : session.alternatives.length}
-                  </strong>
+                  Варианты <strong>{session.alternatives.length}</strong>
                 </span>
                 <span>
                   Критерии <strong>{session.criteria.length}</strong>
                 </span>
               </div>
-              <div className="meta-cloud">{metaChips}</div>
+              <p className="meta-context">{session.context.trim() || "Ваш выбор"}</p>
               {session.usedDemoData && (
                 <p className="demo-note">Демонстрационные данные</p>
               )}
-              {!showAltHelper && session.alternatives.length > 0 && (
-                <details className="score-matrix" open={canAnalyze}>
-                  <summary>Значения по критериям</summary>
-                  <div>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Вариант</th>
-                          {session.criteria.map((c) => (
-                            <th key={c.id}>
-                              {c.name} {unit(c)}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {session.alternatives.map((a) => (
-                          <tr key={a.id}>
-                            <th scope="row">{a.name}</th>
-                            {session.criteria.map((c) => {
-                              const v = a.scores[c.id];
-                              return (
-                                <td key={c.id}>
-                                  {Array.isArray(v) ? v.join("–") : (v ?? "—")}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-              )}
             </section>
-          ) : (
-            <section className="task-placeholder sheet">
-              <InterfaceIcon name="edit" size={24} />
-              <p>Здесь появятся варианты и критерии из диалога.</p>
-            </section>
-          )}
+          ) : !altOpen && !dirty && session.context.trim() && !needsCriteria ? (
+            <p className="meta-context">{session.context}</p>
+          ) : null}
           {clarifyNote}
           {(offerDemo || showAltHelper || canAnalyze) && (
             <fieldset
@@ -1295,25 +1490,33 @@ export default function App({
             </fieldset>
           )}
           {canAnalyze && !altOpen && (
-            <div className="task-submit">
+            <div className="task-submit" aria-live="polite">
               <button
                 type="button"
                 className="btn-primary dock-cta"
                 disabled={
-                  reviewBlocked || session.criteria.some((c) => !c.name.trim())
+                  hasResults ? busy : reviewBlocked || session.criteria.some((c) => !c.name.trim())
                 }
                 onClick={() =>
-                  sessionConfirmed ? void analyze() : void confirmSession()
+                  hasResults ? shellProps.onResults() : sessionConfirmed ? void analyze() : void confirmSession()
                 }
               >
-                {sessionConfirmed ? "Сравнить варианты" : "Данные верны"}
+                <span>
+                  {hasResults ? "К результату" : activity === "analysis"
+                    ? "Сравниваем…"
+                    : activity === "confirm"
+                      ? "Проверяем…"
+                      : sessionConfirmed
+                        ? "Сравнить варианты"
+                        : "Данные верны"}
+                </span>
                 <InterfaceIcon
                   name={sessionConfirmed ? "arrow" : "check"}
                   size={18}
                 />
               </button>
               <QuotaNotice />
-              {lostModel && !wide && (
+              {lostModel && !wide && !hasResults && (
                 <p className="form-error" role="alert">
                   Выберите доступную модель на вкладке «Диалог».
                 </p>

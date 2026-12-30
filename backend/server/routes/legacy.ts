@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import express, { type Request, type Router } from 'express';
 import { z } from 'zod';
+import { sessionToProblem } from '../../shared/problem/fromSession.js';
 import { buildAuditRecord } from '../../shared/audit.js';
 import { prepareSupplierDemo } from '../../shared/demo.js';
 import { DEFAULT_MCDM_SAMPLES, DEFAULT_MCDM_SEED, runRobustMcdmDetailed } from '../../shared/mcdm.js';
@@ -174,6 +175,19 @@ export function legacyRouter(deps: AppDeps): Router {
       });
     }),
   );
+  r.get(
+    '/audit/:id/problem',
+    asyncRoute(async (req, res) => {
+      res.set('Cache-Control', 'private, no-store');
+      const { audit } = await getSaved(req, String(req.params.id));
+      const { problem } = sessionToProblem(audit.session, {
+        iterations: audit.mcdmParams.samples,
+        seed: audit.mcdmParams.seed,
+      });
+      res.json({ problem });
+    }),
+  );
+
   r.get(
     '/audit/:id/export',
     asyncRoute(async (req, res) => {

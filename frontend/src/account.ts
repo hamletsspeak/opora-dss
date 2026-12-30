@@ -9,17 +9,17 @@ export interface ProviderList {
 
 export const modelGroups = {
   main: { title: "Универсальные", icon: "chat" },
-  reasoning: { title: "Сложные сравнения", icon: "bulb" },
+  reasoning: { title: "Для анализа", icon: "bulb" },
 } as const;
 
 type ModelGroup = keyof typeof modelGroups;
 const routerModels: Record<string, [string, ModelGroup, string]> = {
-  "z-ai/glm-5.3:free": ["GLM 5.3", "reasoning", "Противоречивые требования"],
-  "google/gemma-4-31b-it:free": ["Gemma 4 31B", "reasoning", "Развёрнутые описания вариантов"],
-  "nvidia/nemotron-3.5-super-vl:free": ["Nemotron 3.5 Super VL", "reasoning", "Длинные списки характеристик"],
-  "google/gemma-4-26b-a4b-it:free": ["Gemma 4 26B A4B", "main", "Сравнение по заданным критериям"],
-  "qwen/qwen4-35b-a3b": ["Qwen4 35B A3B", "main", "Извлечение критериев и оценок"],
-  "z-ai/glm-5.3-flash": ["GLM 5.3 Flash", "reasoning", "Сравнение по нескольким критериям"],
+  "z-ai/glm-5.3:free": ["GLM 5.3", "reasoning", "Учтёт конфликтующие условия"],
+  "google/gemma-4-31b-it:free": ["Gemma 4 31B", "reasoning", "Разберёт подробные описания"],
+  "nvidia/nemotron-3.5-super-vl:free": ["Nemotron 3.5 Super VL", "reasoning", "Сравнит длинные списки"],
+  "google/gemma-4-26b-a4b-it:free": ["Gemma 4 26B A4B", "main", "Сравнит по вашим критериям"],
+  "qwen/qwen4-35b-a3b": ["Qwen4 35B A3B", "main", "Найдёт критерии и оценки в тексте"],
+  "z-ai/glm-5.3-flash": ["GLM 5.3 Flash", "reasoning", "Сопоставит несколько критериев"],
 };
 
 export interface DialogModel {
@@ -36,7 +36,7 @@ export function dialogModels({ providers, openrouter }: ProviderList) {
     if (id !== "openrouter") {
       options.push({
         value: id, label: model === "gpt-6-luna" ? "GPT-6 Luna" : model.replace(/^gpt-/, "GPT-"), group: "main",
-        hint: `${id === "openai" ? "OpenAI" : id} · Описание задачи и критериев`,
+        hint: `${id === "openai" ? "OpenAI" : id} · Уточнит задачу`,
         request: { provider: id },
       });
       continue;

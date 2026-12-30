@@ -13,6 +13,7 @@ export interface Row {
   cells: Record<string, Cell>;
 }
 export interface Draft {
+  pendingDirections?: string[];
   criteria: Criterion[];
   rows: Row[];
 }
@@ -58,36 +59,66 @@ export function format(n: number) {
     })
     .replace(",", ".");
 }
-export function score(
-  cell: Cell,
-  c: Criterion,
-): Alternative["scores"][string] | undefined {
-  const lo = parseNumber(cell.lo),
-    hi = parseNumber(cell.hi);
-  if (
-    cell.mode === "unknown" ||
-    lo == null ||
-    (cell.mode === "range" && (hi == null || hi < lo))
-  )
-    return;
+export function scaleIssue(c: Criterion) {
   const v = c.input;
-  const onStep = (n: number) => {
-    if (!v?.step) return true;
-    const steps = (n - (v.min ?? 0)) / v.step;
-    return Math.abs(steps - Math.round(steps)) <= 1e-7;
-  };
-  const valid = (n: number) =>
-    onStep(n) &&
-    n >= (v?.min ?? -Infinity) &&
-    n <= (v?.max ?? Infinity) &&
-    (!v?.options || v.options.some((o) => o.value === n));
-  if (!valid(lo)) return;
-  return cell.mode === "range" && hi != null
-    ? valid(hi)
-      ? [lo, hi]
-      : undefined
-    : lo;
+  if (!v) return;
+  if (v.kind === "money" && !v.currency)
+    return {field:"currency", message:"Выберите валюту."};
+  if (v.kind === "rating" && !v.options) {
+    if (v.min == null) return {field:"min", message:"Укажите минимум шкалы."};
+    if (v.max == null) return {field:"max", message:"Укажите максимум шкалы."};
+  }
+  if (v.min != null && v.max != null && v.min >= v.max)
+    return {field:"max", message:"Максимум должен быть больше минимума."};
+  if (v.confirmed === false) return {field:"confirm",message:"Подтвердите выбранную шкалу."};
 }
+
+function readScore(cell: Cell, c: Criterion): 
+  | {value: Alternative["scores"][string]}
+  | {field:"lo"|"hi"|"mode";message:string} {
+  if(cell.mode === "unknown")
+    return {field:"mode", message:"Укажите число или диапазон для расчёта."};
+  const v = c.input;
+  function read(raw: string, field: "lo" | "hi") {
+    const n = parseNumber(raw);
+    if (!raw.trim()) return {field, message:cell.mode !== "range" ? "Введите значение." : field === "lo" ? "Укажите начало диапазона." : "Укажите конец диапазона."};
+    if (n == null) return {field, message:/,\d{3}$/.test(raw.trim())
+      ? "Разделите тысячи пробелом или поставьте десятичную точку."
+      : "Введите число, например 12,5."};
+    if (v?.min != null && n < v.min) return {field, message:"Минимум — " + format(v.min) + "."};
+    if (v?.max != null && n > v.max) return {field, message:"Максимум — " + format(v.max) + "."};
+    if (v?.options && !v.options.some(o => o.value === n)) return {field, message:"Выберите значение шкалы."};
+    if (v?.step) {
+      const steps = (n - (v.min ?? 0)) / v.step;
+      if (Math.abs(steps - Math.round(steps)) > 1e-7)
+        return {field, message:"Шаг шкалы — " + format(v.step) + "."};
+    }
+    return n;
+  }
+  const lo = read(cell.lo,"lo");
+  if (typeof lo !== "number") return lo;
+  if(cell.mode === "exact") return {value:lo};
+  const hi = read(cell.hi,"hi");
+  if(typeof hi !== "number") return hi;
+  if (hi < lo) return {field:"hi",message:"Конец диапазона должен быть не меньше начала."};
+  return {value:[lo,hi]};
+}
+
+export function score(cell: Cell, c: Criterion) {
+  const result = readScore(cell, c);
+  return "value" in result ? result.value : undefined;
+}
+
+export function addCriterion(d: Draft): Draft {
+  const id = crypto.randomUUID();
+  const next = changeCriteria(d, [
+    ...d.criteria,
+    { id, name: "", direction: "max", importance: "unknown", weightUncertain: true },
+  ]);
+  // Keep the API's concrete type. The placeholder cannot be submitted.
+  return { ...next, pendingDirections: [...(d.pendingDirections ?? []), id] };
+}
+
 export function changeCriteria(d: Draft, criteria: Criterion[]): Draft {
   const previous = new Map(d.criteria.map((c) => [c.id, c]));
   const rows = d.rows.map((row) => {
@@ -111,7 +142,10 @@ export function changeCriteria(d: Draft, criteria: Criterion[]): Draft {
     }
     return { ...row, cells };
   });
-  return { criteria, rows };
+  return {
+    criteria, rows,
+    pendingDirections: d.pendingDirections?.filter(id => criteria.some(c => c.id === id)),
+  };
 }
 export function mergeDraft(
   session: SessionState,
@@ -142,6 +176,20 @@ export function mergeDraft(
 }
 export function collect(d: Draft) {
   const issues: Issue[] = [];
+  function checkNames(key:"criteria" | "alternatives", rows: {name:string}[]) {
+    const names = new Map<string,number>();
+    rows.forEach(({name},i)=>{
+      const normalized = name.trim().replace(/\s+/g," ").toLocaleLowerCase("ru-RU");
+      if (!normalized) return;
+      const previous = names.get(normalized);
+      if (previous == null) names.set(normalized,i);
+      else issues.push({
+        path:[key,i,"name"],
+        message:"Так уже называется "+(key === "criteria" ? "критерий" : "вариант")+" "+(previous+1)+". Уточните название.",
+      });
+    });
+  }
+  checkNames("criteria",d.criteria);
   let count = 0;
   if (d.criteria.length < 2)
     issues.push({
@@ -154,12 +202,15 @@ export function collect(d: Draft) {
         path: ["criteria", i, "name"],
         message: "Укажите название.",
       });
-    if (c.input?.confirmed === false)
+    if (d.pendingDirections?.includes(c.id))
       issues.push({
-        path: ["criteria", i, "input"],
-        message: "Подтвердите единицу или шкалу.",
+        path: ["criteria", i, "direction"],
+        message: "Выберите, какое значение предпочтительнее.",
       });
+    const issue = scaleIssue(c);
+    if (issue) issues.push({path:["criteria",i,"input",issue.field],message:issue.message});
   });
+  checkNames("alternatives",d.rows);
   const alternatives = d.rows.map(({ id, name, cells }, i) => {
     if (!name.trim())
       issues.push({
@@ -169,16 +220,11 @@ export function collect(d: Draft) {
     const scores: Alternative["scores"] = {};
     for (const c of d.criteria) {
       const cell = cells[c.id] ?? blank();
-      const value = score(cell, c);
-      if (value == null) {
-        const message = [cell.lo, cell.hi].some((s) => /,\d{3}$/.test(s))
-          ? "Разделите тысячи пробелом или поставьте десятичную точку."
-          : cell.mode === "range"
-            ? "Укажите обе границы по шкале, от меньшей к большей."
-            : "Введите число в пределах шкалы.";
-        issues.push({ path: ["alternatives", i, "scores", c.id], message });
+      const result = readScore(cell, c);
+      if ("message" in result) {
+        issues.push({path:["alternatives",i,"scores",c.id,result.field],message:result.message});
       } else {
-        scores[c.id] = value;
+        scores[c.id] = result.value;
         if (c.input?.confirmed !== false) count++;
       }
     }

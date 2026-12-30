@@ -1,3 +1,4 @@
+import { clearWorkspace } from "./workspace";
 import { useLayoutEffect, useState } from "react";
 import type { useClerk } from "@clerk/react";
 import { AccountApi, publicApi, type Credential, type Profile } from "./api";
@@ -68,6 +69,7 @@ export function useAccess(auth: Auth, sessionId?: string): Access {
 
     function logout(message = "") {
       if (!active) return;
+      clearWorkspace();
       current?.dispose();
       current = undefined;
       if (auth === "local") {
@@ -121,7 +123,7 @@ export function useAccess(auth: Auth, sessionId?: string): Access {
       let token: string | null = null;
       try { token = sessionStorage.getItem(localKey); } catch { /* No saved session. */ }
       if (token) connect(token);
-      else localGuest();
+      else { clearWorkspace(); localGuest(); }
     } else if (typeof auth !== "string" && sessionId) {
       connect(async (skipCache) => {
         const session = auth.session;
@@ -134,6 +136,7 @@ export function useAccess(auth: Auth, sessionId?: string): Access {
         }
       });
     }
+    if (typeof auth !== "string" && !sessionId) clearWorkspace();
     return () => {
       active = false;
       current?.dispose();

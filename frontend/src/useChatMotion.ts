@@ -14,6 +14,7 @@ export function useChatMotion(
       !container ||
       !container.clientWidth ||
       first >= count ||
+      container.closest('[data-paused="true"]') ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     )
       return;

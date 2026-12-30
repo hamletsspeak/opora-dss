@@ -5,17 +5,28 @@ export function useLaunch() {
   useEffect(() => {
     const launch = document.getElementById("launch");
     if (!launch) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
-        document.documentElement.dataset.still) {
+    const finish = () => {
       launch.remove();
+      window.dispatchEvent(new Event("klar-ready"));
+    };
+    let returning = false;
+    try {
+      returning = sessionStorage.getItem("klar-intro") === "seen";
+    } catch { /* Storage is optional. */ }
+    if (returning || window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+        document.documentElement.dataset.still) {
+      finish();
       return;
     }
 
     let active = true;
     const dismiss = () => {
+      if (!active) return;
+      try { sessionStorage.setItem("klar-intro", "seen"); } catch { /* Optional. */ }
       active = false;
       window.removeEventListener("keydown", dismiss);
-      launch.remove();
+      launch.removeEventListener("click", dismiss);
+      finish();
     };
     const fade = () => {
       if (!active) return;
@@ -26,6 +37,7 @@ export function useLaunch() {
     };
 
     window.addEventListener("keydown", dismiss, { once: true });
+    launch.addEventListener("click", dismiss, { once: true });
     const plate = launch.querySelector(".launch-mark > .plate");
     const entry = plate?.getAnimations?.()[0];
     if (entry) void entry.finished.then(fade, fade);
@@ -33,6 +45,7 @@ export function useLaunch() {
     return () => {
       active = false;
       window.removeEventListener("keydown", dismiss);
+      launch.removeEventListener("click", dismiss);
     };
   }, []);
 }

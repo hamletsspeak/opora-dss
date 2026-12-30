@@ -4,6 +4,7 @@
   --nav-muted: #93a2bf;
   height: 100vh;
   height: 100dvh;
+  padding-inline: var(--safe-l) var(--safe-r);
   display: grid;
   grid-template-columns: var(--rail) minmax(0, 1fr);
   overflow: hidden;
@@ -117,7 +118,7 @@ a.nav-item:hover {
 .nav-label {
   display: block;
   margin: 0.25rem 0.875rem 0.5rem;
-  font-size: 0.65625rem;
+  font-size: 0.75rem;
   letter-spacing: 0.105em;
   font-weight: 620;
   text-transform: uppercase;
@@ -266,6 +267,19 @@ a.nav-item[aria-current]:hover {
   border-radius: 50%;
   box-shadow: 0 0 0 4px #ffa72b20;
 }
+.connection-notice:not(:empty) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: .625rem;
+  padding: .5rem 1rem;
+  color: var(--warn);
+  background: var(--warn-bg);
+  font-size: .8125rem;
+  font-weight: 520;
+  text-wrap: pretty;
+}
 .product-content {
   flex: 1;
   overflow: auto;
@@ -276,10 +290,10 @@ a.nav-item[aria-current]:hover {
   inset: 0 auto 0 0;
   height: 100%;
   max-height: 100%;
-  width: min(18rem, 88vw);
+  width: min(18rem + var(--safe-l), 88vw);
   max-width: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 var(--safe-l);
   border: 0;
 }
 .product-topbar .mobile-menu {

@@ -1,12 +1,15 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { InterfaceIcon } from "./InterfaceIcon";
 import type { Alternative, Criterion, CriterionInput } from "../contracts";
 import {
+  addCriterion,
   blank,
   changeCriteria,
   collect,
   format,
   newRow,
   parseNumber,
+  scaleIssue,
   unit,
   type Cell,
   type Draft,
@@ -18,43 +21,67 @@ function CriterionFields({
   update,
   error,
   nameError,
+  pending,
+  directionError,
 }: {
   c: Criterion;
   update: (v: Partial<Criterion>) => void;
   error?: string;
   nameError?: string;
+  pending?: boolean;
+  directionError?: string;
 }) {
+  const id = useId();
   const v: CriterionInput = c.input ?? { kind: "number" };
   const input = (patch: Partial<CriterionInput>) =>
     update({ input: { ...v, ...patch } });
-  const valid =
-    v.kind === "rating"
-      ? !!v.options || (v.min != null && v.max != null && v.min < v.max)
-      : v.kind !== "money" || !!unit(c);
+  const problem = scaleIssue(c);
+  const target = problem?.field ?? "kind";
+  const validation = (field:string) => ({
+    "aria-invalid": !!error && field === target,
+    "aria-describedby": error && field === target ? id + "-scale" : undefined,
+  });
   return (
     <>
       <label>
         Название критерия
         <input
           maxLength={200}
+          placeholder="Например, цена"
           value={c.name}
           aria-invalid={!!nameError}
+          aria-describedby={nameError ? id + "-name" : undefined}
           onChange={(e) => update({ name: e.target.value })}
         />
       </label>
-      {nameError && <small role="alert">{nameError}</small>}
-      <div className="own-grid">
+      {nameError && (
+        <small id={id + "-name"} role="alert">
+          {nameError}
+        </small>
+      )}
+      <div className="own-grid priorities">
         <label>
-          Направление
+          Что лучше?
           <select
-            value={c.direction}
+            aria-invalid={!!directionError}
+            aria-describedby={directionError ? id + "-direction" : undefined}
+            required
+            value={pending ? "" : c.direction}
             onChange={(e) =>
               update({ direction: e.target.value as Criterion["direction"] })
             }
           >
-            <option value="min">Меньше лучше</option>
-            <option value="max">Больше лучше</option>
+            <option value="" disabled>
+              Выберите
+            </option>
+            <option value="min">Меньше</option>
+            <option value="max">Больше</option>
           </select>
+          {directionError && (
+            <small id={id + "-direction"} role="alert">
+              {directionError}
+            </small>
+          )}
         </label>
         <label>
           Важность
@@ -74,201 +101,319 @@ function CriterionFields({
             <option value="high">Высокая</option>
           </select>
         </label>
-        <label>
-          Тип
-          <select
-            aria-invalid={!!error}
-            value={v.kind}
-            onChange={(e) =>
-              update({
-                input: {
-                  kind: e.target.value as CriterionInput["kind"],
-                  confirmed: false,
-                },
-              })
-            }
-          >
-            <option value="number">Число</option>
-            <option value="money">Деньги</option>
-            <option value="percent">Процент</option>
-            <option value="rating">Шкала</option>
-          </select>
-        </label>
-        {v.kind === "money" ? (
+      </div>
+      <details
+        className="criterion-scale"
+        open={v.confirmed === false || !!error || undefined}
+      >
+        <summary>Единицы и шкала{unit(c) ? " · " + unit(c) : ""}</summary>
+        <div className="own-grid">
           <label>
-            Валюта
+            Тип
             <select
-              value={v.currency ?? ""}
+              {...validation("kind")}
+              value={v.kind}
               onChange={(e) =>
-                input({
-                  currency:
-                    (e.target.value as CriterionInput["currency"]) || undefined,
-                  unit: undefined,
-                  confirmed: !!e.target.value,
+                update({
+                  input: {
+                    kind: e.target.value as CriterionInput["kind"],
+                    confirmed: false,
+                  },
                 })
               }
             >
-              <option value="">Выберите</option>
-              <option value="RUB">₽ RUB</option>
-              <option value="USD">$ USD</option>
-              <option value="EUR">€ EUR</option>
+              <option value="number">Число</option>
+              <option value="money">Деньги</option>
+              <option value="percent">Процент</option>
+              <option value="rating">Шкала</option>
             </select>
           </label>
-        ) : (
-          <label>
-            Единица
-            <input
-              maxLength={32}
-              disabled={v.kind === "percent"}
-              value={unit(c)}
-              onChange={(e) =>
-                input({ unit: e.target.value || undefined, confirmed: false })
-              }
-            />
-          </label>
-        )}
-        {!v.options &&
-          (["min", "max"] as const).map((key) => (
-            <label key={key}>
-              {key === "min" ? "Минимум" : "Максимум"}
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                value={v[key] ?? ""}
+          {v.kind === "money" ? (
+            <label>
+              Валюта
+              <select
+                {...validation("currency")}
+                value={v.currency ?? ""}
                 onChange={(e) =>
                   input({
-                    [key]:
-                      e.target.value === ""
-                        ? undefined
-                        : Number(e.target.value),
-                    confirmed: false,
+                    currency:
+                      (e.target.value as CriterionInput["currency"]) ||
+                      undefined,
+                    unit: undefined,
+                    confirmed: !!e.target.value,
                   })
+                }
+              >
+                <option value="">Выберите</option>
+                <option value="RUB">₽ RUB</option>
+                <option value="USD">$ USD</option>
+                <option value="EUR">€ EUR</option>
+              </select>
+            </label>
+          ) : (
+            <label>
+              Единица
+              <input
+                maxLength={32}
+                disabled={v.kind === "percent"}
+                value={unit(c)}
+                onChange={(e) =>
+                  input({ unit: e.target.value || undefined, confirmed: false })
                 }
               />
             </label>
-          ))}
-      </div>
-      {v.kind === "rating" && !v.options && (
-        <span className="caption">
-          Укажите границы согласованной шкалы. Направление задаёт лучший край.
-        </span>
-      )}
-      {v.confirmed === false && (
-        <button
-          type="button"
-          className="own-action"
-          disabled={
-            !valid || (v.min != null && v.max != null && v.min >= v.max)
-          }
-          onClick={() => input({ confirmed: true })}
-        >
-          Подтвердить шкалу
-          {v.kind === "number" && !v.unit ? " без единицы" : ""}
-        </button>
-      )}
-      {error && <small role="alert">{error}</small>}
+          )}
+          {!v.options &&
+            (["min", "max"] as const).map((key) => (
+              <label key={key}>
+                {key === "min" ? "Минимум" : "Максимум"}
+                <input
+                  type="number"
+                  step="any"
+                  inputMode="decimal"
+                  {...validation(key)}
+                  value={v[key] ?? ""}
+                  onChange={(e) =>
+                    input({
+                      [key]:
+                        e.target.value === ""
+                          ? undefined
+                          : Number(e.target.value),
+                      confirmed: false,
+                    })
+                  }
+                />
+              </label>
+            ))}
+        </div>
+        {v.kind === "rating" && !v.options && (
+          <span className="caption">
+            Например, от 1 до 5 баллов. Выберите, какая оценка лучше.
+          </span>
+        )}
+        {v.kind==="percent" && (v.min!==0 || v.max!==100) && (
+          <button type="button" className="own-action" onClick={()=>input({min:0,max:100,confirmed:true})}>
+            Задать шкалу от 0 до 100 %
+          </button>
+        )}
+        {v.confirmed === false && (
+          <button
+            type="button"
+            className="own-action"
+            {...validation("confirm")}
+            disabled={target !== "confirm"}
+            onClick={() => input({ confirmed: true })}
+          >
+            Подтвердить шкалу
+            {v.kind === "number" && !v.unit ? " без единицы" : ""}
+          </button>
+        )}
+        {(error || (v.confirmed === false && target !== "confirm")) && (
+          <small id={id + "-scale"} role="alert">{error ?? problem?.message}</small>
+        )}
+      </details>
     </>
   );
 }
 
 export function OwnAlternativesForm({
   draft: d,
+  editing,
+  setEditing,
+  activeRowId,
+  onSelectRow,
+  context,
+  unchangedResult,
   onChange,
   onApply,
   serverIssue,
 }: {
   draft: Draft;
-  onChange: (d: Draft) => void;
+  editing: boolean;
+  setEditing: (show: boolean) => void;
+  activeRowId?: string;
+  onSelectRow: (id: string) => void;
+  context: string;
+  unchangedResult: boolean;
+  onChange: (d: Draft, context?: string) => void;
   onApply: (rows: Alternative[]) => void;
   serverIssue?: Issue;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [checked, check] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
   const { criteria, rows } = d;
   const { alternatives, issues, count } = collect(d);
+  const [checked, check] = useState(false);
+  const [direction, setDirection] = useState<"back" | "forward">();
+  const root = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const current = Math.max(
+    0,
+    rows.findIndex((r) => r.id === activeRowId),
+  );
+  const showCriteria = editing || issues.some(x=>x.path[0] === "criteria");
   const visible = [
     ...(serverIssue ? [serverIssue] : []),
     ...(checked ? issues : []),
   ];
-  const error = (...path: (number | string)[]) =>
-    visible.find((x) => path.every((p, i) => x.path[i] === p))?.message;
+  const focus = (selector: string) =>
+    requestAnimationFrame(() => {
+      const target = root.current?.querySelector<HTMLElement>(selector);
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "nearest" });
+    });
+  const switchTo = (
+    row: Draft["rows"][number],
+    focusName = true,
+    step?: "back" | "forward",
+  ) => {
+    setDirection(step);
+    setEditing(false);
+    onSelectRow(row.id);
+    check(false);
+    if (focusName)
+      requestAnimationFrame(() => {
+        root.current?.closest(".task-panel")?.scrollTo({ top: 0 });
+        root.current
+          ?.querySelector<HTMLInputElement>(".own-name")
+          ?.focus({ preventScroll: true });
+      });
+  };
+  function stepTo(index: number, pointer: boolean) {
+    // At either end the arrow becomes disabled. Keep keyboard focus in the switch.
+    if (!pointer && (index === 0 || index === rows.length - 1)) {
+      root.current?.querySelector<HTMLSelectElement>(".own-switch select")?.focus();
+    }
+    switchTo(rows[index], false, pointer ? (index < current ? "back" : "forward") : undefined);
+  }
+  const append = (row = newRow()) => {
+    onChange({ ...d, rows: [...rows, row] });
+    switchTo(row);
+  };
+
+  useEffect(() => {
+    if (!serverIssue) return;
+    const frame = requestAnimationFrame(() => {
+      if (serverIssue.path[0] === "criteria") setEditing(true);
+      if (
+        serverIssue.path[0] === "alternatives" &&
+        typeof serverIssue.path[1] === "number"
+      ) {
+        setEditing(false);
+        const row = rows[serverIssue.path[1]];
+        if (row) onSelectRow(row.id);
+      }
+      focus('[aria-invalid="true"]');
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [serverIssue, rows, onSelectRow, setEditing]);
+  const findIssue = (...path: (number | string)[]) =>
+    visible.find((x) => path.every((p, i) => x.path[i] === p));
+  const error = (...path: (number | string)[]) => findIssue(...path)?.message;
   const change = (cs: Criterion[]) => onChange(changeCriteria(d, cs));
   const move = (i: number, j: number) => {
     const cs = criteria.slice();
     cs.splice(j, 0, ...cs.splice(i, 1));
     change(cs);
   };
+  const incomplete = issues.find(
+    (x) => x.path[0] === "alternatives" && x.path[1] !== current,
+  );
   const validate = () => {
     check(true);
-    if (!issues.length) {
+    if (issues.some((x) => x.path[0] === "criteria")) {
+      setEditing(true);
+      focus('[aria-invalid="true"]');
+    } else if (showCriteria) {
+      switchTo(rows[current]);
+    } else if (issues.some((x) => x.path[1] === current)) {
+      focus('[aria-invalid="true"]');
+    } else if (incomplete) {
+      switchTo(rows[Number(incomplete.path[1])]);
+    } else {
       onApply(alternatives);
-      return;
     }
-    if (errorInCriteria()) setEditing(true);
-    requestAnimationFrame(() =>
-      root.current
-        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
-        ?.focus(),
-    );
   };
-  function errorInCriteria() {
-    return issues.some((x) => x.path[0] === "criteria");
-  }
   return (
     <div ref={root} className="own">
-      {criteria.length >= 2 && (
-        <button
-          type="button"
-          className="own-action"
-          aria-expanded={editing}
-          onClick={() => setEditing(!editing)}
-        >
-          {editing ? "Свернуть критерии" : "Изменить критерии"}
-        </button>
-      )}
-      {(editing ||
-        criteria.length < 2 ||
-        serverIssue?.path[0] === "criteria") && (
+      {showCriteria ? (
         <>
+          <label>
+            Название задачи
+            <input
+              maxLength={160}
+              placeholder="Например, выбор ноутбука"
+              value={context}
+              onChange={(e) => onChange(d, e.target.value)}
+            />
+          </label>
+          <div className="own-head">
+            <h3>Критерии</h3>
+            <span className="caption">
+              {criteria.length < 2
+                ? "Нужно хотя бы два"
+                : criteria.length + " всего"}
+            </span>
+          </div>
           {criteria.map((c, i) => (
-            <section className="sheet" key={c.id} data-criterion={c.id}>
+            <section
+              className="sheet"
+              key={c.id}
+              data-criterion={c.id}
+              role="group"
+              aria-label={`Критерий ${i + 1} ${c.name}`}
+            >
               <div className="own-head">
                 <strong>Критерий {i + 1}</strong>
-                <button
-                  type="button"
-                  aria-label="Выше"
-                  disabled={!i}
-                  onClick={() => move(i, i - 1)}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  aria-label="Ниже"
-                  disabled={i === criteria.length - 1}
-                  onClick={() => move(i, i + 1)}
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (confirm("Удалить критерий и его оценки?"))
-                      change(criteria.filter((x) => x !== c));
-                  }}
-                >
-                  Удалить
-                </button>
+                {criteria.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Выше"
+                      disabled={!i}
+                      onClick={() => move(i, i - 1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Ниже"
+                      disabled={i === criteria.length - 1}
+                      onClick={() => move(i, i + 1)}
+                    >
+                      ↓
+                    </button>
+                  </>
+                )}
+                {criteria.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirm("Удалить критерий и его оценки?"))
+                        change(criteria.filter((x) => x !== c));
+                    }}
+                  >
+                    Удалить
+                  </button>
+                )}
               </div>
               <CriterionFields
                 c={c}
                 nameError={error("criteria", i, "name")}
+                pending={d.pendingDirections?.includes(c.id)}
+                directionError={error("criteria", i, "direction")}
                 error={error("criteria", i, "input")}
-                update={(v) =>
-                  change(criteria.map((x) => (x === c ? { ...c, ...v } : x)))
-                }
+                update={(v) => {
+                  setEditing(true);
+                  const next = changeCriteria(
+                    d,
+                    criteria.map((x) => (x === c ? { ...c, ...v } : x)),
+                  );
+                  if (v.direction)
+                    next.pendingDirections = next.pendingDirections?.filter(
+                      (id) => id !== c.id,
+                    );
+                  onChange(next);
+                }}
               />
             </section>
           ))}
@@ -278,28 +423,84 @@ export function OwnAlternativesForm({
             disabled={criteria.length >= 200}
             onClick={() => {
               setEditing(true);
-              change([
-                ...criteria,
-                {
-                  id: crypto.randomUUID(),
-                  name: "",
-                  direction: "max",
-                  importance: "unknown",
-                  weightUncertain: true,
-                },
-              ]);
+              const next = addCriterion(d);
+              onChange(next);
+              requestAnimationFrame(() =>
+                root.current
+                  ?.querySelector<HTMLInputElement>(
+                    '[data-criterion="' + next.criteria.at(-1)?.id + '"] input',
+                  )
+                  ?.focus(),
+              );
             }}
           >
-            + Добавить критерий
+            <InterfaceIcon name="plus" size={17} /> Добавить критерий
           </button>
+          {criteria.length >= 2 && (
+            <button type="button" className="btn-primary" onClick={validate}>
+              К вариантам <InterfaceIcon name="arrow" size={17} />
+            </button>
+          )}
         </>
-      )}
-      {criteria.length >= 2 && (
+      ) : (
         <>
-          <p className="caption" role="status">
-            Заполнено {count} из {criteria.length * rows.length} значений
-          </p>
+          <div className="own-head">
+            <h3>Варианты</h3>
+            <button
+              type="button"
+              className="own-edit"
+              onClick={() => {
+                setEditing(true);
+                check(false);
+                focus(".own > label input");
+              }}
+            >
+              <InterfaceIcon name="sliders" size={16} />
+              Изменить критерии
+            </button>
+          </div>
+          <div className="own-switch">
+            <button
+              type="button"
+              aria-label="Предыдущий вариант"
+              disabled={!current}
+              onClick={(event) => stepTo(current - 1, event.detail > 0)}
+            >
+              <InterfaceIcon name="chevron" size={19} />
+            </button>
+            <select
+              aria-label="Перейти к варианту"
+              value={current}
+              onChange={(e) => switchTo(rows[Number(e.target.value)], false)}
+            >
+              {rows.map((row, i) => (
+                <option value={i} key={row.id}>
+                  {i + 1} из {rows.length} ·{" "}
+                  {row.name.trim() || "Вариант " + (i + 1)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              aria-label="Следующий вариант"
+              disabled={current === rows.length - 1}
+              onClick={(event) => stepTo(current + 1, event.detail > 0)}
+            >
+              <InterfaceIcon name="chevron" size={19} />
+            </button>
+          </div>
+          <div className="own-progress">
+            <span className="caption" role="status">
+              Заполнено {count} из {criteria.length * rows.length} значений
+            </span>
+            <progress
+              aria-label="Заполненные значения"
+              max={criteria.length * rows.length}
+              value={count}
+            />
+          </div>
           {rows.map((r, i) => {
+            if (i !== current) return null;
             const patch = (v: Partial<typeof r>) =>
               onChange({
                 ...d,
@@ -307,20 +508,20 @@ export function OwnAlternativesForm({
               });
             const nameError = error("alternatives", i, "name");
             return (
-              <section className="sheet" key={r.id}>
+              <section
+                className="sheet"
+                key={r.id}
+                data-step={direction}
+                role="group"
+                aria-label={`Вариант ${i + 1} ${r.name}`}
+              >
                 <div className="own-head">
                   <strong>Вариант {i + 1}</strong>
                   <button
                     type="button"
                     disabled={rows.length >= 500}
                     onClick={() =>
-                      onChange({
-                        ...d,
-                        rows: [
-                          ...rows,
-                          { ...r, id: crypto.randomUUID(), name: "" },
-                        ],
-                      })
+                      append({ ...r, id: crypto.randomUUID(), name: "" })
                     }
                   >
                     Дублировать
@@ -332,6 +533,7 @@ export function OwnAlternativesForm({
                       const next = rows.filter((x) => x !== r);
                       if (next.length < 2) next.push(newRow());
                       onChange({ ...d, rows: next });
+                      switchTo(next[Math.min(i, next.length - 1)]);
                     }}
                   >
                     Удалить
@@ -341,13 +543,20 @@ export function OwnAlternativesForm({
                   Название варианта
                   <input
                     maxLength={200}
+                    className="own-name"
                     value={r.name}
+                    aria-describedby={nameError ? id + "-row" : undefined}
                     aria-invalid={!!nameError}
                     onChange={(e) => patch({ name: e.target.value })}
                   />
                 </label>
-                {nameError && <small role="alert">{nameError}</small>}
-                {criteria.map((c) => {
+                {nameError && (
+                  <small id={id + "-row"} role="alert">
+                    {nameError}
+                  </small>
+                )}
+                {criteria.map((c, index) => {
+                  const hint = id + "-score-" + index;
                   const cell = r.cells[c.id] ?? blank(),
                     v = c.input;
                   const update = (p: Partial<Cell>) =>
@@ -357,17 +566,15 @@ export function OwnAlternativesForm({
                         [c.id]: { ...cell, source: false, ...p },
                       },
                     });
-                  const msg = error("alternatives", i, "scores", c.id);
+                  const issue = findIssue("alternatives", i, "scores", c.id);
+                  const msg = issue?.message;
                   const field = (key: "lo" | "hi") => {
                     const label =
                       cell.mode === "range" ? (key === "lo" ? "От" : "До") : "";
                     const props = {
                       "aria-label": (label + " " + c.name).trim(),
-                      "aria-invalid":
-                        !!msg &&
-                        (key === "hi" ||
-                          cell.mode !== "range" ||
-                          parseNumber(cell.lo) == null),
+                      "aria-describedby": msg ? hint : undefined,
+                      "aria-invalid": !!msg && (issue?.path[4] ?? "lo") === key,
                       value: cell[key],
                       onChange: (
                         e: React.ChangeEvent<
@@ -407,10 +614,14 @@ export function OwnAlternativesForm({
                   return (
                     <div className="own-cell" key={c.id}>
                       <strong>
-                        {c.name} {unit(c)}
+                        {c.name || "Критерий без названия"} {unit(c)}
                       </strong>
                       <span>
-                        {c.direction === "min" ? "Меньше" : "Больше"} — лучше
+                        {d.pendingDirections?.includes(c.id)
+                          ? "Укажите, что лучше"
+                          : c.direction === "min"
+                            ? "Меньше — лучше"
+                            : "Больше — лучше"}
                         {v?.min != null ? " · от " + v.min : ""}
                         {v?.max != null ? " до " + v.max : ""}
                         {v?.step != null ? " · шаг " + v.step : ""}
@@ -445,6 +656,7 @@ export function OwnAlternativesForm({
                             <select
                               aria-label={"Точность · " + c.name}
                               aria-invalid={!!msg && cell.mode === "unknown"}
+                              aria-describedby={msg ? hint : undefined}
                               value={cell.mode}
                               onChange={(e) =>
                                 update({ mode: e.target.value as Cell["mode"] })
@@ -475,7 +687,11 @@ export function OwnAlternativesForm({
                               </button>
                             </>
                           )}
-                          {msg && <small role="alert">{msg}</small>}
+                          {msg && (
+                            <small id={hint} role="alert">
+                              {msg}
+                            </small>
+                          )}
                         </>
                       )}
                     </div>
@@ -488,12 +704,17 @@ export function OwnAlternativesForm({
             type="button"
             className="own-action"
             disabled={rows.length >= 500}
-            onClick={() => onChange({ ...d, rows: [...rows, newRow()] })}
+            onClick={() => append()}
           >
-            + Добавить вариант
+            <InterfaceIcon name="plus" size={17} /> Добавить вариант
           </button>
           <button type="button" className="btn-primary" onClick={validate}>
-            Проверить данные
+            {incomplete
+              ? "К варианту " + (Number(incomplete.path[1]) + 1)
+              : unchangedResult
+                ? "К результату"
+                : "Проверить данные"}{" "}
+            <InterfaceIcon name="arrow" size={17} />
           </button>
         </>
       )}

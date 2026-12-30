@@ -50,6 +50,39 @@
 .access-page .sheet > .account-actions {
   margin-top: 1rem;
 }
+.preview-switch {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr 1fr;
+  background: var(--soft);
+  padding: .25rem;
+  gap: .25rem;
+  margin-top: .875rem;
+  border-radius: .875rem;
+}
+.preview-switch button {
+  min-height: 2.75rem;
+  border-radius: .625rem;
+  font-size: .84375rem;
+  font-weight: 560;
+  color: var(--muted);
+  transition: transform 120ms var(--ease-out);
+}
+.preview-switch button:hover { color: var(--accent); }
+.preview-switch [aria-pressed=true] {
+  color: white;
+  background: var(--button);
+  box-shadow: var(--shadow);
+}
+.preview-switch [aria-pressed=true]:hover { color: white; }
+.example-result [role=status] { min-height: 2lh; }
+@media (max-width: 425px) {
+  .example-result [role=status] { min-height: 3lh; }
+}
+.example-result .rank-bar i { transform-origin: left; }
+.discard-draft.btn-primary { background: #ad3636; }
+.discard-draft.btn-primary:hover:enabled { background: #922b2b; }
+.modal-content > .muted + .account-actions { margin-top: 1.25rem; }
+.modal-content > .muted + .account-actions button { flex-grow: 1; }
 .example-label {
   font-size: 0.8125rem;
   color: var(--muted);
@@ -205,6 +238,11 @@
   }
 }
 @media (max-width: 389px) {
+  .preview-switch button { font-size: .78rem; }
+  .example-result .rank-group li { padding-block: .5rem; gap: .5rem; }
+  .example-result .rank-n { display: none; }
+  .example-result .rank-top, .example-result .rank-pct { font-size: .8125rem; }
+  .welcome-tip svg { display: none; }
   .welcome .composer :is(.demo-button, .send) {
     flex-grow: 1;
   }

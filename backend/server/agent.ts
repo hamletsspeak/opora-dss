@@ -216,21 +216,36 @@ const rules: [RegExp, string, string, Criterion['direction']][] = [
   [/расход/i, 'fuel', 'Расход топлива', 'min'],
   [/батаре|автономност/i, 'battery', 'Батарея', 'max'],
   [/(?:^|[^а-я])вес(?![а-я])/i, 'mass', 'Вес', 'min'],
+  [/производительност/i, 'performance', 'Производительность', 'max'],
   [/зарплат/i, 'salary', 'Зарплата', 'max'],
+  [/интересн\S*\s+задач|интерес к задач/i, 'interest', 'Интерес к задачам', 'max'],
+  [/работ\S*\s+удал[её]нно|удал[её]нн\S*\s+работ/i, 'remote', 'Удалённая работа', 'max'],
   [/дорог/i, 'travel', 'Время в дороге', 'min'],
   [/прибыл/i, 'profit', 'Прибыль', 'max'],
   [/цвет/i, 'color', 'Цвет', 'max'],
   [/качеств/i, 'quality', 'Качество', 'max'],
 ];
 
+function canOfferDemo(session: SessionState) {
+  return session.criteria.length >= 2 && session.alternatives.length < 2 && prepareSupplierDemo(session).canAnalyze;
+}
+
 function fallbackParse(text: string, session: SessionState) {
+  const emphasis = /(?:главный критерий|важнее всего)\s*[—:-]?\s*([^.!?\n]+)/i.exec(text)?.[1];
+  const secondary = /также учитываю ([^.!?\n]+)/i.exec(text)?.[1];
   const criteria: Criterion[] = rules
     .filter(([pattern]) => pattern.test(text))
     .map(([pattern, id, name, direction]) => {
       const old = session.criteria.find((c) => pattern.test(c.name));
-      return old ?? { id, name, direction: /больше.{0,6}лучше/i.test(text) ? 'max' : direction, importance: 'unknown' };
+      const importance = emphasis && pattern.test(emphasis)
+        ? 'high'
+        : id === 'min_lot' && /минимальная партия менее важна/i.test(text) ? 'low'
+        : secondary && pattern.test(secondary) ? 'medium' : 'unknown';
+      return old ?? { id, name, direction: /больше.{0,6}лучше/i.test(text) ? 'max' : direction, importance };
     });
-  const next = mergeSession(session, { context: text.slice(0, 160), criteria }, text);
+  const first = text.trim().split(/[.!?](?:\s|$)|\n/, 1)[0];
+  const context = first.length <= 160 ? first : first.slice(0, 159).replace(/\s+\S*$/, '') + '…';
+  const next = mergeSession(session, { context, criteria }, text);
   if (!next.alternatives.length && next.criteria.length >= 2 && text.includes('\n')) {
     const pasted = parseAlternativesPaste(text, next.criteria);
     if (!pasted.error) next.alternatives = pasted.alternatives;
@@ -250,7 +265,7 @@ function fallbackParse(text: string, session: SessionState) {
       next.alternatives = list.map((name, i) => ({ name, id: 'a' + (i + 1), scores: {} }));
   }
   const canAnalyze = (next.readyForAnalysis = !next.missing.length && isAnalysisReady(next));
-  const offerDemo = next.criteria.length >= 2 && next.alternatives.length < 2;
+  const offerDemo = canOfferDemo(next);
   return { reply: nextStep(next), session: next, offerDemo, canAnalyze };
 }
 
@@ -374,7 +389,7 @@ export async function runAgentTurn(opts: {
 
     const canAnalyze = !session.missing.length && isAnalysisReady(session);
     session.readyForAnalysis = canAnalyze;
-    const offerDemo = session.alternatives.length < 2 && session.criteria.length >= 2;
+    const offerDemo = canOfferDemo(session);
 
     return {
       reply: nextStep(session),

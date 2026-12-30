@@ -4,6 +4,7 @@ import { isAnalysisReady } from './mcdm.js';
 export const DEMO_CRITERIA: Criterion[] = [
   {
     id: 'price',
+    input: { kind: 'money', currency: 'RUB', confirmed: true },
     name: 'Цена',
     direction: 'min',
     weightUncertain: true,
@@ -12,6 +13,7 @@ export const DEMO_CRITERIA: Criterion[] = [
   },
   {
     id: 'lead_time',
+    input: { kind: 'number', unit: 'дн.', confirmed: true },
     name: 'Срок поставки',
     direction: 'min',
     weightUncertain: true,
@@ -19,6 +21,7 @@ export const DEMO_CRITERIA: Criterion[] = [
   },
   {
     id: 'defect_rate',
+    input: { kind: 'percent', min: 0, max: 100, confirmed: true },
     name: 'Процент брака',
     direction: 'min',
     weightUncertain: true,
@@ -26,6 +29,7 @@ export const DEMO_CRITERIA: Criterion[] = [
   },
   {
     id: 'min_lot',
+    input: { kind: 'number', unit: 'шт.', confirmed: true },
     name: 'Минимальная партия',
     direction: 'min',
     weightUncertain: true,

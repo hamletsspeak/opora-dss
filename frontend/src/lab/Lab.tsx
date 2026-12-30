@@ -68,7 +68,16 @@ function currentTab() {
   return tabs.some(([id]) => id === hash) ? hash : "problem";
 }
 
+type DialogProblem = DecisionProblem & {
+  context: { title: string };
+  alternatives: { name: string }[];
+  uncertainty: { mode: string; iterations: number; seed: number; w: { sampler: string } };
+};
+
 export default function Lab() {
+  const { client } = useAccount();
+  const auditId = new URLSearchParams(window.location.search).get("audit");
+  const [comparison, setComparison] = useState("");
   const { request, downloadResult } = useLabApi();
   const { profile: { quota }, providers, checkingProviders, providerError, reloadProviders } = useAccount();
   const exhausted = quota.remaining === 0;
@@ -119,9 +128,23 @@ export default function Lab() {
 
   useEffect(() => {
     let active = true;
-    request<{ problem: DecisionProblem }>("/problems/examples/supplier-demo")
-      .then(({ problem }) => {
-        if (active) setEditor(pretty(problem));
+    const source = auditId !== null
+      ? client.api<{ problem: DialogProblem }>("/audit/" + encodeURIComponent(auditId) + "/problem")
+      : request<{ problem: DialogProblem }>("/problems/examples/supplier-demo");
+    source.then(({ problem }) => {
+        if (!active) return;
+        setEditor(pretty(problem));
+        if (auditId !== null) {
+          const settings = problem.uncertainty;
+          setMode(settings.mode);
+          setIterations(settings.iterations);
+          setSeed(settings.seed);
+          setSampler(settings.w.sampler);
+          setText("");
+          setConfirmed(true);
+          setReviewed(true);
+          setComparison([problem.context.title, ...problem.alternatives.map(a => a.name)].join(" · "));
+        }
       })
       .catch((e) => {
         if (active) setError(e.message);
@@ -132,7 +155,7 @@ export default function Lab() {
     return () => {
       active = false;
     };
-  }, [request]);
+  }, [request, client, auditId]);
 
   async function perform(work: () => Promise<void>) {
     if (busy) return;
@@ -150,6 +173,7 @@ export default function Lab() {
     }
   }
   function changeProblem(value: string) {
+    setComparison("");
     setEditor(value);
     setConfirmed(false);
     setReviewed(false);
@@ -209,12 +233,12 @@ export default function Lab() {
       footer={
         <a
           className="nav-item"
-          title="К диалогу"
-          aria-label="К диалогу"
+          title={auditId ? "К результату" : "К диалогу"}
+          aria-label={auditId ? "К результату" : "К диалогу"}
           href="/"
         >
           <InterfaceIcon name="back" />
-          <span>К диалогу</span>
+          <span>{auditId ? "К результату" : "К диалогу"}</span>
         </a>
       }
     >
@@ -222,6 +246,10 @@ export default function Lab() {
         <div key={tab} className="lab-intro">
           <h1>{title}</h1>
           <p>{description}</p>
+          {auditId && <a className="text-button" href="/">
+            <InterfaceIcon name="back" size={17} /> Вернуться к сравнению
+          </a>}
+          {comparison && <p className="account-notice">{comparison}</p>}
           <QuotaNotice />
         </div>
         <div role="status" aria-live="polite">
@@ -669,7 +697,8 @@ export default function Lab() {
           {tab === "sensitivity" && (
             <Panel title="При каких изменениях меняется лидер">
               <p>
-                Анализ использует текущую постановку из редактора. Порог
+                {!confirmed && <>Сначала <a href="#problem">подтвердите исходные данные</a>. </>}
+                Порог
                 рассчитывается по данным и методу. При изменении веса остальные
                 меняются по указанной в отчёте схеме.
               </p>

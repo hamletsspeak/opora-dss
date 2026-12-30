@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { MotionPaused } from "../motionPreference";
 import { useAccount } from "../account";
 import { InterfaceIcon } from "./InterfaceIcon";
 import { SignalRibbon } from "./SignalRibbon";
@@ -14,6 +15,29 @@ type LayoutProps = {
   footer: ReactNode;
   busy: boolean;
 };
+
+function observeNetwork(onChange: () => void) {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+}
+
+function ConnectionNotice() {
+  const online = useSyncExternalStore(observeNetwork, () => navigator.onLine);
+  return (
+    <div role="status" className="connection-notice">
+      {!online && (
+        <>
+          <InterfaceIcon name="offline" size={18} />
+          Нет сети. Отправка недоступна.
+        </>
+      )}
+    </div>
+  );
+}
 
 function ThemeSwitch() {
   const [dark, setDark] = useState(() => {
@@ -52,6 +76,12 @@ function ThemeSwitch() {
 }
 
 function useDisplayControls() {
+  const [hidden, setHidden] = useState(document.hidden);
+  useEffect(() => {
+    const update = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
   const [paused, setPaused] = useState(() => {
     try {
       return localStorage.getItem("klar-motion") === "paused";
@@ -60,8 +90,8 @@ function useDisplayControls() {
     }
   });
   const motionLabel = paused
-    ? "Возобновить анимацию фона"
-    : "Приостановить анимацию фона";
+    ? "Возобновить анимацию"
+    : "Приостановить анимацию";
 
   function toggleMotion() {
     setPaused(!paused);
@@ -85,7 +115,7 @@ function useDisplayControls() {
       <ThemeSwitch />
     </div>
   );
-  return { paused, controls };
+  return { paused, hidden, controls };
 }
 
 function Brand() {
@@ -98,10 +128,10 @@ function Brand() {
 }
 
 export function PublicLayout({ children, onLogin }: { children: ReactNode; onLogin?: () => void }) {
-  const { paused, controls } = useDisplayControls();
+  const { paused, hidden, controls } = useDisplayControls();
   useEffect(() => { document.title = "Klar — Сравнение вариантов"; }, []);
   return (
-    <div className="product-shell public-shell" data-paused={paused}>
+    <div className="product-shell public-shell" data-paused={paused} data-hidden={hidden}>
       <div className="product-main">
         <div className="ambient" aria-hidden="true"><SignalRibbon /></div>
         <header className="product-topbar">
@@ -113,7 +143,8 @@ export function PublicLayout({ children, onLogin }: { children: ReactNode; onLog
           )}
           {controls}
         </header>
-        <div className="product-content">{children}</div>
+        <ConnectionNotice />
+        <div className="product-content"><MotionPaused.Provider value={paused}>{children}</MotionPaused.Provider></div>
       </div>
     </div>
   );
@@ -127,7 +158,7 @@ export function WorkspaceLayout({
   footer,
   busy,
 }: LayoutProps) {
-  const { paused, controls } = useDisplayControls();
+  const { paused, hidden, controls } = useDisplayControls();
   const { openProfile, profile } = useAccount();
   const [compact, setCompact] = useState(false);
   const mobile = useMediaQuery("(max-width: 800px)");
@@ -167,7 +198,7 @@ export function WorkspaceLayout({
     </div>
   );
   return (
-    <div className="product-shell" data-compact={compact} data-paused={paused}>
+    <div className="product-shell" data-compact={compact} data-paused={paused} data-hidden={hidden}>
       {mobile ? (
         <dialog
           ref={drawer}
@@ -231,8 +262,9 @@ export function WorkspaceLayout({
           </button>
           {controls}
         </header>
+        <ConnectionNotice />
         <div className="product-content" ref={content}>
-          {children}
+          <MotionPaused.Provider value={paused}>{children}</MotionPaused.Provider>
         </div>
       </div>
     </div>
